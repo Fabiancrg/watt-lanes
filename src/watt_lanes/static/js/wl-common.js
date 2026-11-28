@@ -66,14 +66,71 @@
     WL.houseColorIndex = {};  // house id → palette index (the server ranks all houses by id), filled by WL.loadHouses()
     WL.houseColor = (houseId) => WL.seriesColor(WL.houseColorIndex[houseId] ?? 0);
     WL.houseDot = (houseId) => `<span class="house-dot" style="background:${WL.houseColor(houseId)}"></span>`;
-    /* Fixed colours of the energy flows (the same on every chart) */
+    /* Fixed colours of the energy flows (the same on every chart). Checked for colour-blind separation per theme with
+       the colours they share a chart with (EV charging is aqua: blue sat too close to the battery's violet). The phases
+       wear the wire colours (L1 brown, L2 black, L3 grey): told apart by lightness, not hue. */
     WL.FLOW_COLORS = {
-        light: { import: '#e34948', export: '#1baf7a', production: '#eda100', battery: '#6250d6', chargers: '#2a78d6', consumers: '#e87ba4', other: '#8a8f98', load: '#1f2937',
+        light: { import: '#e34948', export: '#1baf7a', production: '#eda100', battery: '#6250d6', chargers: '#00b894', consumers: '#e87ba4', other: '#8a8f98', load: '#1f2937',
                  L1: '#8b5a2b', L2: '#1f2937', L3: '#7a7f87', price: '#2a78d6', limit: '#e34948' },
-        dark:  { import: '#e66767', export: '#199e70', production: '#c98500', battery: '#9085e9', chargers: '#3987e5', consumers: '#d55181', other: '#9aa1ab', load: '#e5e7eb',
-                 L1: '#c08a57', L2: '#e5e7eb', L3: '#9aa1ab', price: '#3987e5', limit: '#e66767' },
+        dark:  { import: '#e8505a', export: '#199e70', production: '#b89400', battery: '#9887ef', chargers: '#00a888', consumers: '#d55181', other: '#9aa1ab', load: '#e5e7eb',
+                 L1: '#c08a57', L2: '#e5e7eb', L3: '#9aa1ab', price: '#3987e5', limit: '#e8505a' },
     };
     WL.flowColor = (key) => WL.FLOW_COLORS[WL.theme() === 'dark' ? 'dark' : 'light'][key] || '#888';
+
+
+    /* ── Charts (Apache ECharts): the same axes, grid, legend and tooltip everywhere, in the theme's colours ── */
+    const cssVar = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+    const asList = (x) => x == null ? [] : Array.isArray(x) ? x : [x];
+    WL.charts = {};
+    // Draw (or redraw) the chart of element `id`. keepZoom: keep the range the person zoomed to (a refresh of the same view).
+    WL.chart = (id, option, { keepZoom = false } = {}) => {
+        const el = document.getElementById(id);
+        let chart = WL.charts[id];
+        if (!chart || chart.isDisposed()) {
+            chart = WL.charts[id] = echarts.init(el, null, { renderer: 'canvas' });
+            new ResizeObserver(() => chart.resize()).observe(el);
+        }
+        if (keepZoom) {
+            const zoom = asList(chart.getOption()?.dataZoom)[0];
+            if (zoom) asList(option.dataZoom).forEach(z => { z.start = zoom.start; z.end = zoom.end; });
+        }
+        chart.setOption(WL.chartStyle(option), { notMerge: true });
+        return chart;
+    };
+    WL.chartStyle = (option) => {
+        const text = cssVar('--text-secondary'), muted = cssVar('--text-muted'), line = cssVar('--border-color'), surface = cssVar('--bg-surface');
+        const axis = (a) => Object.assign({
+            axisLine: { lineStyle: { color: line } }, axisTick: { show: false },
+            axisLabel: { color: muted, hideOverlap: true }, splitLine: { lineStyle: { color: line, width: 1, type: 'solid' } },
+        }, a, { axisLabel: { color: muted, hideOverlap: true, ...(a.axisLabel || {}) } });
+        const grid = { left: 8, right: 16, top: 36, bottom: 8, containLabel: true };
+        const legend = { top: 0, left: 0, icon: 'roundRect', itemWidth: 14, itemHeight: 8, itemGap: 16, textStyle: { color: text }, inactiveColor: line };
+        const out = { animation: false, backgroundColor: 'transparent', textStyle: { fontFamily: getComputedStyle(document.body).fontFamily, color: text }, ...option };
+        out.grid = { ...grid, ...(option.grid || {}) };
+        out.legend = option.legend === false ? { show: false } : { ...legend, ...(option.legend || {}) };
+        out.tooltip = { ...tooltipBase(), ...(option.tooltip || {}) };
+        out.xAxis = asList(option.xAxis).map(axis);
+        out.yAxis = asList(option.yAxis).map(axis);
+        out.dataZoom = asList(option.dataZoom).map(z => z.type !== 'slider' ? z : {
+            height: 18, bottom: 6, borderColor: line, backgroundColor: 'transparent', fillerColor: cssVar('--accent-bg'),
+            handleStyle: { color: surface, borderColor: muted }, moveHandleStyle: { color: line }, textStyle: { color: muted },
+            dataBackground: { lineStyle: { color: line }, areaStyle: { color: line, opacity: 0.4 } },
+            selectedDataBackground: { lineStyle: { color: muted }, areaStyle: { color: muted, opacity: 0.25 } },
+            brushSelect: false, showDetail: false, ...z,
+        });
+        return out;
+    };
+    const tooltipBase = () => ({
+        trigger: 'axis', confine: true, backgroundColor: cssVar('--bg-surface'), borderColor: cssVar('--border-color'), borderWidth: 1, padding: [8, 10],
+        textStyle: { color: cssVar('--text-primary'), fontSize: 12 }, extraCssText: 'box-shadow: var(--shadow-dropdown); border-radius: 8px;',
+        axisPointer: { type: 'line', lineStyle: { color: cssVar('--text-muted'), width: 1 }, shadowStyle: { color: cssVar('--accent-bg') } },
+    });
+    // Axis ticks of a power: clean round numbers (0 / 500 W / 2 kW / 2.5 kW)
+    WL.axisWatt = (v) => v === 0 ? '0' : Math.abs(v) >= 1000 ? `${WL.num(v / 1000, v % 1000 ? 1 : 0)} kW` : `${WL.num(v)} W`;
+    // A tooltip: a title, then one row per series: a short line of its colour, the value (strong), its name
+    WL.tooltip = (title, rows) => `<div style="font-weight:600;margin-bottom:4px">${WL.esc(title)}</div>` + rows.map(r =>
+        `<div style="display:flex;align-items:center;gap:8px;line-height:1.7"><span style="display:inline-block;width:12px;height:${r.bar ? 8 : 2}px;border-radius:2px;background:${r.color}"></span>` +
+        `<strong style="min-width:64px">${WL.esc(r.value)}</strong><span style="color:${cssVar('--text-secondary')}">${WL.esc(r.name)}</span></div>`).join('');
 
     /* ── API ─────────────────────────────────────────────────────────── */
     WL.api = async (method, url, body) => {

@@ -1,6 +1,6 @@
 [project]
 name = "watt-lanes"
-version = "0.1.0"
+version = "1.0.0"
 description = "Phase-by-phase electricity monitoring of houses: grid, production, batteries, EVs, consumers and tariffs — FastAPI + SQLite"
 readme = "README.md"
 requires-python = ">=3.12"
