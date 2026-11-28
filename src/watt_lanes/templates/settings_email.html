@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}{{ t("E-mail") }} · Watt-lanes{% endblock %}
+{% block content %}
+<div class="content">
+    <div class="page-head"><h2>{{ t("E-mail (SMTP)") }}</h2></div>
+    <p class="muted small" style="margin-bottom:12px">{{ t("The SMTP server Watt-lanes sends its e-mails through. The password is stored encrypted. <i>Send a test e-mail</i> uses the values of the form, saved or not.") }}</p>
+    <div class="form-error" id="m-error"></div>
+    <form id="m-form" autocomplete="off">
+        <fieldset><legend>{{ t("Server") }}</legend>
+            <div class="form-grid">
+                <div class="field span-all"><label class="check"><input type="checkbox" name="enabled"> {{ t("Enable e-mail") }}</label></div>
+                <div class="field span-2"><label>{{ t("SMTP server") }} *</label><input type="text" name="host" maxlength="255" placeholder="smtp.example.com"></div>
+                <div class="field"><label>{{ t("Port") }}</label><input type="number" name="port" min="1" max="65535"><div class="hint">587 STARTTLS · 465 SSL · 25</div></div>
+                <div class="field"><label>{{ t("Security") }}</label><select name="security"><option value="starttls">STARTTLS</option><option value="ssl">SSL / TLS</option><option value="none">{{ t("None") }}</option></select></div>
+                <div class="field"><label>{{ t("Username") }}</label><input type="text" name="username" maxlength="255" autocomplete="off"><div class="hint">{{ t("Empty: no login") }}</div></div>
+                <div class="field"><label>{{ t("Password") }}</label><input type="password" name="password" maxlength="500" autocomplete="new-password"><div class="hint" id="m-pw-hint"></div></div>
+                <div class="field span-all"><label class="check"><input type="checkbox" name="verify_certificate"> {{ t("Check the server's TLS certificate") }}</label></div>
+            </div>
+        </fieldset>
+        <fieldset><legend>{{ t("Sender") }}</legend>
+            <div class="form-grid">
+                <div class="field span-2"><label>{{ t("From address") }} *</label><input type="text" name="from_address" maxlength="255" placeholder="watt-lanes@example.com"></div>
+                <div class="field"><label>{{ t("From name") }}</label><input type="text" name="from_name" maxlength="100"></div>
+            </div>
+        </fieldset>
+        <div class="modal-actions" style="align-items:flex-end">
+            <div class="field left" style="display:flex;gap:8px;align-items:flex-end"><div><label class="small">{{ t("Send a test e-mail to") }}</label><input type="text" id="m-to" value="{{ me.email or '' }}" placeholder="you@example.com"></div>
+                <button type="button" class="btn btn-ghost" id="m-test">📨 {{ t("Send a test e-mail") }}</button></div>
+            <button type="submit" class="btn">💾 {{ t("Save") }}</button>
+        </div>
+    </form>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+    const form = document.getElementById('m-form');
+    const box = document.getElementById('m-error');
+    const ports = { starttls: 587, ssl: 465, none: 25 };
+    function body() { const b = WL.formData(form); b.port = Number(b.port) || 587; b.password = form.password.value; return b; }
+    async function load() {
+        try {
+            const cfg = await WL.api('GET', '/api/settings/email');
+            WL.fillForm(form, { ...cfg, password: '' });
+            document.getElementById('m-pw-hint').textContent = cfg.has_password ? WL.t('Stored (encrypted): leave empty to keep it') : WL.t('Not set yet');
+        } catch (err) { WL.toast(err.message, true); }
+    }
+    form.security.addEventListener('change', () => { if (Object.values(ports).includes(Number(form.port.value))) form.port.value = ports[form.security.value]; });
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        box.style.display = 'none';
+        try { await WL.api('PUT', '/api/settings/email', body()); WL.toast(WL.t('E-mail settings saved')); load(); }
+        catch (err) { box.textContent = err.message; box.style.display = 'block'; }
+    });
+    document.getElementById('m-test').addEventListener('click', async (e) => {
+        box.style.display = 'none';
+        e.target.disabled = true; e.target.textContent = WL.t('Sending…');
+        try { const r = await WL.api('POST', '/api/settings/email/test', { ...body(), to: document.getElementById('m-to').value }); WL.toast(r.message); }
+        catch (err) { box.textContent = err.message; box.style.display = 'block'; }
+        finally { e.target.disabled = false; e.target.textContent = '📨 ' + WL.t('Send a test e-mail'); }
+    });
+    load();
+})();
+</script>
+{% endblock %}

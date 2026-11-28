@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}{{ t("Market prices") }} · Watt-lanes{% endblock %}
+{% block head %}<script src="/static/js/vendor/chart.umd.min.js?v={{ asset_version }}"></script>{% endblock %}
+{% block content %}
+<div class="content">
+    <div class="page-head">
+        <h2>{{ t("Market prices") }}</h2>
+    </div>
+    <p class="muted small" style="margin-bottom:12px">{{ t("Day-ahead prices of the electricity market (EUR/MWh, before the supplier's factor and adder), used by the dynamic tariffs. The zones of the houses are downloaded every hour from Energy-Charts (Fraunhofer ISE); tomorrow's prices are published around 13:00.") }}</p>
+    <div class="toolbar">
+        <select id="zone"></select>
+        <div class="seg" id="span"><button data-v="2" class="on">{{ t("Today and tomorrow") }}</button><button data-v="7">{{ t("Week") }}</button><button data-v="31">{{ t("Month") }}</button></div>
+        <span class="grow"></span>
+        <span class="muted small" id="stats"></span>
+    </div>
+    <div class="chart-box"><canvas id="price-chart"></canvas></div>
+
+    {% if 'prices:manage' in can %}
+    <div class="section">
+        <h3>{{ t("Download past prices") }}</h3>
+        <form id="dl-form" class="toolbar">
+            <label class="small">{{ t("From") }} <input type="date" name="start" required></label>
+            <label class="small">{{ t("Until") }} <input type="date" name="end" required></label>
+            <button class="btn" type="submit">⤓ {{ t("Download") }}</button>
+        </form>
+        <div class="table-wrap" id="zones"></div>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+    let chart = null, days = 2, zones = [];
+    const zoneSel = document.getElementById('zone');
+    const iso = (d) => d.toISOString().slice(0, 10);
+
+    async function draw() {
+        const start = new Date(); if (days > 2) start.setDate(start.getDate() - days + 2);
+        const end = new Date(); end.setDate(end.getDate() + 1);
+        let r;
+        try { r = await WL.api('GET', `/api/prices?zone=${encodeURIComponent(zoneSel.value)}&start=${iso(start)}&end=${iso(end)}`); } catch (err) { WL.toast(err.message, true); return; }
+        const pts = r.points;
+        chart?.destroy();
+        const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+        const color = WL.flowColor('price');
+        const now = Date.now();
+        chart = new Chart(document.getElementById('price-chart'), {
+            type: 'bar',
+            data: { labels: pts.map(p => new Date(p.ts).toLocaleString(WL.locale, { weekday: 'short', hour: '2-digit', minute: '2-digit' })),
+                    datasets: [{ label: `${r.zone} (EUR/MWh)`, data: pts.map(p => p.price), backgroundColor: pts.map(p => { const t = new Date(p.ts).getTime(); return t <= now && now < t + p.seconds * 1000 ? WL.flowColor('import') : p.price < 0 ? WL.flowColor('export') : color + 'aa'; }), borderWidth: 0, barPercentage: 1, categoryPercentage: 1 }] },
+            options: { responsive: true, maintainAspectRatio: false, animation: false,
+                scales: { x: { ticks: { color: css('--text-secondary'), maxTicksLimit: 14, maxRotation: 0 }, grid: { color: css('--border-color') } }, y: { ticks: { color: css('--text-secondary') }, grid: { color: css('--border-color') } } },
+                plugins: { legend: { labels: { color: css('--text-secondary') } }, tooltip: { callbacks: { label: (c) => `${WL.num(c.parsed.y, 2)} EUR/MWh · ${WL.money(c.parsed.y / 1000, 4)}/kWh` } } } },
+        });
+        if (pts.length) {
+            const xs = pts.map(p => p.price);
+            document.getElementById('stats').textContent = WL.t('min {min} · mean {mean} · max {max} EUR/MWh', { min: WL.num(Math.min(...xs), 1), mean: WL.num(xs.reduce((a, b) => a + b, 0) / xs.length, 1), max: WL.num(Math.max(...xs), 1) });
+        } else document.getElementById('stats').textContent = WL.t('No price for this period yet');
+    }
+    function renderZones() {
+        const box = document.getElementById('zones');
+        if (!box) return;
+        box.innerHTML = `<table><thead><tr><th>${WL.t('Zone')}</th><th>${WL.t('Used by a house')}</th><th class="num">${WL.t('Prices')}</th><th>${WL.t('From')}</th><th>${WL.t('Until')}</th></tr></thead><tbody>
+            ${zones.filter(z => z.used || z.count).map(z => `<tr><td>${WL.esc(z.zone)}</td><td>${z.used ? '✓' : ''}</td><td class="num">${WL.num(z.count)}</td><td>${z.first ? WL.dateTime(z.first) : '—'}</td><td>${z.last ? WL.dateTime(z.last) : '—'}</td></tr>`).join('')}</tbody></table>`;
+    }
+    async function load() {
+        zones = await WL.api('GET', '/api/prices/zones');
+        const preferred = zones.find(z => z.used) || zones.find(z => z.zone === 'BE');
+        zoneSel.innerHTML = zones.map(z => `<option value="${WL.esc(z.zone)}">${WL.esc(z.zone)}${z.used ? ' ★' : ''}</option>`).join('');
+        if (preferred) zoneSel.value = preferred.zone;
+        renderZones();
+        draw();
+    }
+    zoneSel.addEventListener('change', draw);
+    document.getElementById('span').addEventListener('click', (e) => {
+        const b = e.target.closest('button'); if (!b) return;
+        document.querySelectorAll('#span button').forEach(x => x.classList.toggle('on', x === b));
+        days = Number(b.dataset.v); draw();
+    });
+    document.getElementById('dl-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const f = e.target, btn = f.querySelector('button'); btn.disabled = true;
+        try {
+            const r = await WL.api('POST', '/api/prices/download', { zone: zoneSel.value, start: f.start.value, end: f.end.value });
+            WL.toast(WL.t('{n} prices downloaded', { n: WL.num(r.count) })); load();
+        } catch (err) { WL.toast(err.message, true); } finally { btn.disabled = false; }
+    });
+    document.addEventListener('wl:themechange', draw);
+    load().catch(err => WL.toast(err.message, true));
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}Watt-lanes{% endblock %}</title>
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+    <script>
+        // Apply the saved theme before first paint (no flash)
+        (() => { let t = null; try { t = localStorage.getItem('wl-theme'); } catch (e) {}
+          if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          document.documentElement.setAttribute('data-theme', t); })();
+    </script>
+    <link rel="stylesheet" href="/static/css/app.css?v={{ asset_version }}">
+    {% block head %}{% endblock %}
+</head>
+<body>
+<div class="container">
+    <header>
+        <h1><a href="/">⚡ Watt-lanes</a></h1>
+        <nav>
+            <a href="/" class="{{ 'active' if active in ('dashboard', 'house') }}">{{ t("Dashboard") }}</a>
+            <a href="/houses" class="{{ 'active' if active == 'houses' }}">{{ t("Houses") }}</a>
+            <a href="/prices" class="{{ 'active' if active == 'prices' }}">{{ t("Market prices") }}</a>
+            {% if 'sources:manage' in can or me.manages_group %}<a href="/sources" class="{{ 'active' if active == 'sources' }}">{{ t("Data sources") }}</a>{% endif %}
+            {% if me.manages_group and 'users:manage' not in can %}<a href="/users" class="{{ 'active' if active == 'users' }}">{{ t("Members") }}</a>{% endif %}
+            {% if 'users:manage' in can or 'groups:manage' in can or 'roles:manage' in can or 'settings:manage' in can or 'audit:read' in can or 'tokens:manage' in can %}
+            <div class="user-menu">
+                <button class="nav-btn {{ 'active' if active in ('users', 'groups', 'signup', 'roles', 'settings', 'email', 'tokens', 'audit') }}" id="admin-btn" aria-haspopup="true">⚙ {{ t("Settings") }} ▾</button>
+                <div class="user-dropdown" id="admin-dropdown">
+                    {% if 'users:manage' in can %}<a href="/users">👤 {{ t("Users & house access") }}</a>{% endif %}
+                    {% if 'groups:manage' in can %}<a href="/groups">👥 {{ t("Groups") }}</a>{% endif %}
+                    {% if 'users:manage' in can %}<a href="/signup-requests">📨 {{ t("Sign-up requests") }}</a>{% endif %}
+                    {% if 'roles:manage' in can %}<a href="/roles">🛡 {{ t("Roles & permissions") }}</a>{% endif %}
+                    {% if 'settings:manage' in can %}<a href="/settings/sso">🔐 {{ t("Single sign-on") }}</a>
+                    <a href="/settings/email">📧 {{ t("E-mail (SMTP)") }}</a>{% endif %}
+                    {% if 'tokens:manage' in can %}<a href="/settings/tokens">🔑 {{ t("API tokens") }}</a>{% endif %}
+                    {% if 'audit:read' in can %}<a href="/audit">📜 {{ t("Audit log") }}</a>{% endif %}
+                </div>
+            </div>
+            {% endif %}
+            <button class="nav-btn" id="theme-toggle" title="{{ t("Light / dark theme") }}">🌓</button>
+            <div class="user-menu">
+                <button class="nav-btn" id="user-btn" aria-haspopup="true">👤 {{ me.display_name }} ▾</button>
+                <div class="user-dropdown" id="user-dropdown">
+                    <div class="muted small" style="padding:8px 14px">{{ me.username }}{% if me.role_name %} · {{ me.role_name }}{% endif %}{% if me.group_name %}<br>👥 {{ me.group_name }}{% if me.manages_group %} ({{ t("manager") }}){% endif %}{% endif %}</div>
+                    <a href="/account">👤 {{ t("My account (sign-ins, language)") }}</a>
+                    <button id="pw-btn">🔑 {{ t("Change password") if me.has_password else t("Set a password") }}</button>
+                    <button id="logout-btn">↪ {{ t("Sign out") }}</button>
+                </div>
+            </div>
+        </nav>
+    </header>
+    {% block content %}{% endblock %}
+    <p class="muted small" style="text-align:center;color:rgba(255,255,255,.75)">Watt-lanes {{ app_version }} · <a href="/docs" style="color:inherit">API</a></p>
+</div>
+<div id="toast"></div>
+<div class="modal" id="pw-modal">
+    <div class="modal-box" style="max-width:420px">
+        <h3><span>{{ t("Change password") }}</span><button class="icon-btn" data-close title="{{ t("Close") }}">✕</button></h3>
+        <div class="form-error"></div>
+        <form id="pw-form" autocomplete="off">
+            {% if me.has_password %}<div class="field" style="margin-bottom:12px"><label>{{ t("Current password") }}</label><input type="password" name="current_password" required autocomplete="current-password"></div>
+            {% else %}<input type="hidden" name="current_password" value=""><p class="muted small" style="margin-bottom:12px">{{ t("You sign in with single sign-on; a password also lets you sign in directly (if allowed).") }}</p>{% endif %}
+            <div class="field" style="margin-bottom:12px"><label>{{ t("New password") }}</label><input type="password" name="new_password" required minlength="8" autocomplete="new-password"><div class="hint">{{ t("At least 8 characters. Your other browsers will be signed out.") }}</div></div>
+            <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>{{ t("Cancel") }}</button><button type="submit" class="btn">{{ t("Save") }}</button></div>
+        </form>
+    </div>
+</div>
+<script>window.WL = Object.assign(window.WL || {}, { currency: {{ currency|tojson }}, me: {{ me|tojson }} });</script>
+<script src="/i18n/{{ lang }}.js?v={{ i18n_version }}"></script>
+<script src="/static/js/wl-common.js?v={{ asset_version }}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% block title %}{{ t("Houses") }} · Watt-lanes{% endblock %}
+{% block content %}
+<div class="content">
+    <div class="page-head">
+        <h2>{{ t("Houses") }}</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-ghost" id="toggle-inactive" style="display:none"></button>
+            {% if 'houses:manage' in can or me.manages_group %}<button class="btn" id="add-house">＋ {{ t("Add a house") }}</button>{% endif %}
+        </div>
+    </div>
+    <div class="table-wrap" id="houses-table"><p class="muted">{{ t("Loading…") }}</p></div>
+</div>
+
+<div class="modal" id="house-modal">
+    <div class="modal-box">
+        <h3><span id="hf-title">{{ t("House") }}</span><button class="icon-btn" data-close title="{{ t("Close") }}">✕</button></h3>
+        <div class="form-error"></div>
+        <form id="house-form" autocomplete="off">
+            <div class="form-grid">
+                <div class="field span-2"><label>{{ t("Name") }} *</label><input type="text" name="name" required maxlength="100" placeholder="{{ t("e.g. Main house") }}" autofocus></div>
+                <div class="field span-2" data-group-field style="display:none"><label>{{ t("Group") }}</label><select name="group_id"></select><div class="hint">{{ t("Who shares this house; its data sources are those of the group") }}</div></div>
+                <div class="field span-all"><label>{{ t("Address") }}</label><input type="text" name="address" maxlength="300"></div>
+                <div class="field span-2"><label>{{ t("Grid connection") }} *</label><select name="grid_type"></select><div class="hint">{{ t("Three phases: the charts show each phase") }}</div></div>
+                <div class="field"><label>{{ t("Main breaker (A)") }}</label><input type="number" name="main_fuse_a" step="1" min="1" max="1000" placeholder="40"><div class="hint">{{ t("The limit shown on each phase") }}</div></div>
+                <div class="field"><label>{{ t("Time zone") }} *</label><input type="text" name="timezone" required maxlength="50" list="dl-zones"></div>
+                <div class="field"><label>{{ t("Market zone") }}</label><input type="text" name="price_zone" maxlength="20" list="dl-price-zones" placeholder="BE"><div class="hint">{{ t("For dynamic tariffs (day-ahead prices)") }}</div></div>
+                <div class="field span-all"><label>{{ t("Notes") }}</label><textarea name="notes" rows="2"></textarea></div>
+                <div class="field span-all"><label class="check"><input type="checkbox" name="active" checked> {{ t("Active (untick to put the house away: it is no longer read nor shown; its history stays)") }}</label></div>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-danger left" id="hf-delete">🗑 {{ t("Delete") }}</button>
+                <button type="button" class="btn btn-ghost" data-close>{{ t("Cancel") }}</button>
+                <button type="submit" class="btn">💾 {{ t("Save") }}</button>
+            </div>
+        </form>
+    </div>
+</div>
+<datalist id="dl-zones"><option value="Europe/Brussels"><option value="Europe/Paris"><option value="Europe/Amsterdam"><option value="Europe/Luxembourg"><option value="Europe/Berlin"><option value="Europe/London"><option value="Europe/Madrid"><option value="Europe/Zurich"><option value="UTC"></datalist>
+<datalist id="dl-price-zones"><option value="BE"><option value="NL"><option value="FR"><option value="DE-LU"><option value="AT"><option value="CH"><option value="ES"><option value="PT"></datalist>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+    const form = document.getElementById('house-form');
+    let houses = [];
+    const inactive = { show: false };
+    let editing = null;
+
+    function open(h) {
+        editing = h;
+        const editable = h ? WL.canHouse('house:edit', h.id) : WL.canAdd('houses:manage');
+        document.getElementById('hf-title').textContent = h ? (editable ? WL.t('Edit {name}', { name: h.name }) : h.name) : WL.t('New house');
+        document.getElementById('hf-delete').style.display = h && (WL.can('houses:manage') || (WL.me.manages_group && h.group_id === WL.me.group_id)) ? '' : 'none';
+        form.reset();
+        form.grid_type.innerHTML = WL.catalogue.grid_types.map(g => `<option value="${g.code}">${WL.esc(WL.t(g.label))}</option>`).join('');
+        if (h) WL.fillForm(form, h); else { form.active.checked = true; form.timezone.value = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Brussels'; form.price_zone.value = 'BE'; }
+        WL.groupField(form, 'houses:manage', h?.group_id);
+        form.querySelectorAll('input, select, textarea').forEach(el => { if (el.name !== 'group_id') el.disabled = !editable; });
+        form.querySelector('button[type=submit]').style.display = editable ? '' : 'none';
+        WL.openModal('house-modal');
+    }
+
+    function render() {
+        const box = document.getElementById('houses-table');
+        if (!houses.length) {
+            box.innerHTML = WL.canAdd('houses:manage') ? `<div class="empty-state"><h3>${WL.t('No house yet')}</h3><p>${WL.t('Add your first house with ＋ Add a house.')}</p></div>`
+                : `<div class="empty-state"><h3>${WL.t('No house for you yet')}</h3><p>${WL.t('Ask an administrator to give you access to your house(s).')}</p></div>`;
+            return;
+        }
+        const shown = WL.inactiveToggle(document.getElementById('toggle-inactive'), houses, inactive);
+        const gridLabel = (code) => WL.t((WL.catalogue.grid_types.find(g => g.code === code) || { label: code }).label);
+        box.innerHTML = `<table><thead><tr><th>${WL.t('Name')}</th><th>${WL.t('Grid connection')}</th><th class="num hide-sm">${WL.t('Devices')}</th><th class="num hide-sm">${WL.t('Sensors')}</th><th class="hide-sm">${WL.t('Last measurement')}</th><th class="hide-sm">${WL.t('Access')}</th><th>${WL.t('Status')}</th><th></th></tr></thead><tbody>
+            ${shown.map(h => `<tr>
+                <td><strong>${WL.houseDot(h.id)}<a href="/houses/${h.id}">${WL.esc(h.name)}</a></strong>${(WL.groups || []).length > 1 && h.group_name ? `<br><span class="muted small">👥 ${WL.esc(h.group_name)}</span>` : ''}${h.address ? `<br><span class="muted small">${WL.esc(h.address)}</span>` : ''}</td>
+                <td>${WL.esc(gridLabel(h.grid_type))}${h.main_fuse_a ? `<br><span class="muted small">${WL.t('{a} A breaker', { a: WL.num(h.main_fuse_a) })}</span>` : ''}</td>
+                <td class="num hide-sm">${WL.num(h.devices)}</td>
+                <td class="num hide-sm">${WL.num(h.sensors)}</td>
+                <td class="hide-sm small">${h.last_sample_at ? WL.ago(h.last_sample_at) : '<span class="muted">—</span>'}</td>
+                <td class="hide-sm small">${h.access.map(WL.esc).join('<br>') || '<span class="muted">—</span>'}</td>
+                <td>${h.active ? `<span class="badge badge-ok">${WL.t('Active')}</span>` : `<span class="badge badge-warn">${WL.t('Inactive')}</span>`}</td>
+                <td style="white-space:nowrap"><a class="btn btn-ghost btn-sm" href="/houses/${h.id}">📈 ${WL.t('Open')}</a>
+                    <a class="btn btn-ghost btn-sm" href="/houses/${h.id}/setup">🔧 ${WL.t('Setup')}</a>
+                    <button class="btn btn-ghost btn-sm" data-edit="${h.id}">${WL.canHouse('house:edit', h.id) ? '✏' : '👁'}</button></td>
+            </tr>`).join('')}</tbody></table>`;
+    }
+
+    document.getElementById('toggle-inactive').addEventListener('click', () => { inactive.show = !inactive.show; render(); });
+
+    async function load() {
+        try { [houses] = await Promise.all([WL.loadHouses(), WL.loadGroups(), WL.loadCatalogue()]); render(); } catch (err) { WL.toast(err.message, true); }
+    }
+
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+            const body = WL.formData(form);
+            body.group_id = form.group_id.disabled ? null : Number(form.group_id.value) || null;
+            const saved = editing ? await WL.api('PUT', `/api/houses/${editing.id}`, body) : await WL.api('POST', '/api/houses', body);
+            WL.toast(WL.t('{name} saved', { name: saved.name }));
+            WL.closeModal('house-modal');
+            if (!editing) { location.href = `/houses/${saved.id}/setup`; return; }
+            load();
+        } catch (err) { WL.formError('house-modal', err); }
+    });
+    document.getElementById('hf-delete').addEventListener('click', async () => {
+        if (!editing || !confirm(WL.t('Delete {name}, its devices and all its measurements?', { name: editing.name }))) return;
+        try { await WL.api('DELETE', `/api/houses/${editing.id}`); WL.toast(WL.t('House deleted')); WL.closeModal('house-modal'); load(); }
+        catch (err) { WL.formError('house-modal', err); }
+    });
+    document.getElementById('add-house')?.addEventListener('click', () => open(null));
+    document.getElementById('houses-table').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-edit]');
+        if (b) open(houses.find(h => h.id === Number(b.dataset.edit)));
+    });
+    document.addEventListener('wl:themechange', render);
+    load().then(() => { if (WL.canAdd('houses:manage') && new URLSearchParams(location.search).has('new')) open(null); });
+})();
+</script>
+{% endblock %}

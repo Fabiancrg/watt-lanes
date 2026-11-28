@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}{{ t("API tokens") }} · Watt-lanes{% endblock %}
+{% block content %}
+<div class="content">
+    <div class="page-head"><h2>{{ t("API tokens") }}</h2><button class="btn" id="tk-new">＋ {{ t("New token") }}</button></div>
+    <p class="muted small" style="margin-bottom:12px">{{ t("For scripts and other tools (e.g. Home Assistant): they send <code>Authorization: Bearer wl_…</code>; the API is documented at <a href=\"/docs\">/docs</a>. Each token has <b>its own access</b>: a <b>role</b> (it follows the role's permissions) or <b>chosen permissions</b>, on <b>all houses</b> or on <b>chosen houses</b>. It works while its creator's account is active; what it changes is recorded in the creator's name. Every change made with a token is in the audit log.") }}</p>
+    <div class="table-wrap" id="tk-table"><p class="muted">{{ t("Loading…") }}</p></div>
+</div>
+
+<div class="modal" id="tk-modal">
+    <div class="modal-box" style="max-width:780px">
+        <h3><span id="tk-title">{{ t("API token") }}</span><button class="icon-btn" data-close title="{{ t("Close") }}">✕</button></h3>
+        <div class="form-error"></div>
+        <form id="tk-form" autocomplete="off">
+            <div class="form-grid">
+                <div class="field"><label>{{ t("Name") }} *</label><input type="text" name="name" required maxlength="100" placeholder="{{ t("e.g. Home Assistant") }}" autofocus></div>
+                <div class="field span-2"><label>{{ t("Description") }}</label><input type="text" name="description" maxlength="300" placeholder="{{ t("What uses it") }}"></div>
+                <div class="field" id="tk-expiry-field"><label>{{ t("Expires after") }}</label><select name="expires_days"><option value="30">{{ t("30 days") }}</option><option value="90">{{ t("90 days") }}</option><option value="365" selected>{{ t("1 year") }}</option><option value="">{{ t("never") }}</option></select></div>
+            </div>
+            <fieldset style="margin-top:12px"><legend>{{ t("What it may do") }}</legend>
+                <label class="check"><input type="radio" name="mode" value="role" checked> {{ t("The permissions of a role:") }} <select id="tk-role" style="width:auto;margin-left:6px"></select></label>
+                <label class="check" style="margin-top:8px"><input type="radio" name="mode" value="custom"> {{ t("Chosen permissions") }}</label>
+                <div id="tk-perms" class="form-grid" style="grid-template-columns:1fr 1fr;gap:2px 16px;margin:8px 0 0 26px"></div>
+            </fieldset>
+            <fieldset><legend>{{ t("On which houses") }}</legend>
+                <label class="check"><input type="radio" name="houses" value="all" checked> {{ t("All houses (also the ones added later)") }}</label>
+                <label class="check" style="margin-top:6px"><input type="radio" name="houses" value="some"> {{ t("Only these houses:") }}</label>
+                <div id="tk-houses" class="form-grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:2px 12px;margin:6px 0 0 26px"></div>
+            </fieldset>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-danger left" id="tk-revoke">⛔ {{ t("Revoke") }}</button>
+                <button type="button" class="btn btn-ghost" data-close>{{ t("Cancel") }}</button>
+                <button type="submit" class="btn" id="tk-save">{{ t("Create") }}</button>
+            </div>
+        </form>
+        <div id="tk-created" style="display:none">
+            <p style="margin-bottom:8px">{{ t("<b>Copy the token now</b>: it won't be shown again.") }}</p>
+            <input type="text" id="tk-value" readonly style="font-family:monospace">
+            <p class="muted small" style="margin-top:8px">{{ t("Test it:") }} <code id="tk-curl"></code></p>
+            <div class="modal-actions"><button type="button" class="btn btn-ghost" id="tk-copy">📋 {{ t("Copy") }}</button><button type="button" class="btn" data-close>{{ t("Done") }}</button></div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+    const form = document.getElementById('tk-form');
+    let tokens = [], roles = [], houses = [], catalogue = { global: [], house: [] }, editing = null;
+    const when = (iso) => iso ? new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z').toLocaleString(WL.locale, { dateStyle: 'medium', timeStyle: 'short' }) : '—';
+    const label = (name) => name === '*' ? WL.t('Everything') : (p => p ? WL.t(p.label) : name)([...catalogue.global, ...catalogue.house].find(p => p.name === name));
+    const expired = (t) => t.expires_at && new Date(t.expires_at.endsWith('Z') || t.expires_at.includes('+') ? t.expires_at : t.expires_at + 'Z') < Date.now();
+
+    function sync() {
+        const custom = form.mode.value === 'custom';
+        document.getElementById('tk-role').disabled = custom;
+        document.querySelectorAll('#tk-perms input').forEach(i => { i.disabled = !custom; });
+        document.querySelectorAll('#tk-houses input').forEach(i => { i.disabled = form.houses.value !== 'some'; });
+    }
+    function open(t) {
+        editing = t;
+        form.reset();
+        form.style.display = '';
+        document.getElementById('tk-created').style.display = 'none';
+        document.getElementById('tk-title').textContent = t ? WL.t('Edit {name}', { name: t.name }) : WL.t('New API token');
+        document.getElementById('tk-save').textContent = t ? '💾 ' + WL.t('Save') : WL.t('Create');
+        document.getElementById('tk-revoke').style.display = t && !t.revoked ? '' : 'none';
+        document.getElementById('tk-expiry-field').style.display = t ? 'none' : '';
+        document.getElementById('tk-role').innerHTML = roles.map(r => `<option value="${r.id}">${WL.esc(r.name)}</option>`).join('');
+        const chosen = new Set(t && !t.role_id ? t.permissions : ['house:view']);
+        const groups = [[WL.t('App-wide'), catalogue.global], [WL.t('Per house'), catalogue.house]];
+        document.getElementById('tk-perms').innerHTML = groups.map(([g, list]) => `<div><b class="small">${g}</b>${list.map(p =>
+            `<label class="check small"><input type="checkbox" value="${p.name}" ${chosen.has(p.name) || chosen.has('*') ? 'checked' : ''}> ${WL.esc(WL.t(p.label))}</label>`).join('')}</div>`).join('');
+        const sel = new Set(t?.house_ids || []);
+        document.getElementById('tk-houses').innerHTML = houses.map(c => `<label class="check small"><input type="checkbox" value="${c.id}" ${sel.has(c.id) ? 'checked' : ''}> ${WL.houseDot(c.id)}${WL.esc(c.name)}</label>`).join('') || `<span class="muted">${WL.t('No house')}</span>`;
+        if (t) {
+            form.name.value = t.name; form.description.value = t.description || '';
+            form.mode.value = t.role_id ? 'role' : 'custom';
+            if (t.role_id) document.getElementById('tk-role').value = t.role_id;
+            form.houses.value = t.house_ids === null ? 'all' : 'some';
+        } else {
+            document.getElementById('tk-role').value = (roles.find(r => r.name === 'Viewer') || roles[0] || {}).id;
+        }
+        sync();
+        WL.openModal('tk-modal');
+    }
+    function body() {
+        const custom = form.mode.value === 'custom';
+        return {
+            name: form.name.value, description: form.description.value,
+            role_id: custom ? null : Number(document.getElementById('tk-role').value),
+            permissions: custom ? [...document.querySelectorAll('#tk-perms input:checked')].map(i => i.value) : [],
+            house_ids: form.houses.value === 'all' ? null : [...document.querySelectorAll('#tk-houses input:checked')].map(i => Number(i.value)),
+        };
+    }
+    function render() {
+        const box = document.getElementById('tk-table');
+        if (!tokens.length) { box.innerHTML = `<div class="empty-state"><h3>${WL.t('No API token')}</h3><p>${WL.t('Create one with ＋ New token.')}</p></div>`; return; }
+        const houseName = (id) => (houses.find(c => c.id === id) || {}).name || `#${id}`;
+        box.innerHTML = `<table><thead><tr><th>${WL.t('Token')}</th><th>${WL.t('Access')}</th><th>${WL.t('Houses')}</th><th>${WL.t('Created')}</th><th>${WL.t('Expires')}</th><th>${WL.t('Last used')}</th><th></th></tr></thead><tbody>
+            ${tokens.map(t => `<tr class="${t.revoked || expired(t) ? 'imp-above' : ''}">
+                <td><strong>${WL.esc(t.name)}</strong> <code class="muted small">${WL.esc(t.prefix)}…</code>${t.description ? `<br><span class="muted small">${WL.esc(t.description)}</span>` : ''}</td>
+                <td class="small">${t.role_name ? `<span class="badge badge-info">${WL.esc(t.role_name)}</span>` : t.permissions.map(p => WL.esc(label(p))).join(' · ')}</td>
+                <td class="small">${t.house_ids === null ? WL.t('all houses') : (t.house_ids.map(id => WL.houseDot(id) + WL.esc(houseName(id))).join('<br>') || `<span class="badge badge-warn">${WL.t('none')}</span>`)}</td>
+                <td class="small">${when(t.created_at)}<br><span class="muted">${WL.esc(t.created_by)}</span></td>
+                <td>${t.revoked ? `<span class="badge badge-err">${WL.t('revoked')}</span>` : expired(t) ? `<span class="badge badge-warn">${WL.t('expired')}</span>` : (t.expires_at ? when(t.expires_at) : WL.t('never'))}</td>
+                <td>${when(t.last_used_at)}</td>
+                <td style="white-space:nowrap">${t.revoked ? `<button class="btn btn-ghost btn-sm" data-del="${t.id}">🗑 ${WL.t('Delete')}</button>` : `<button class="btn btn-ghost btn-sm" data-edit="${t.id}">✏ ${WL.t('Edit')}</button>`}</td></tr>`).join('')}</tbody></table>`;
+    }
+    async function load() {
+        try {
+            [tokens, roles, catalogue, houses] = await Promise.all([WL.api('GET', '/api/tokens'), WL.api('GET', '/api/roles'), WL.api('GET', '/api/roles/permissions'), WL.loadHouses()]);
+            render();
+        } catch (err) { WL.toast(err.message, true); }
+    }
+    form.addEventListener('change', sync);
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+            if (editing) {
+                await WL.api('PUT', `/api/tokens/${editing.id}`, body());
+                WL.toast(WL.t('Token saved')); WL.closeModal('tk-modal');
+            } else {
+                const t = await WL.api('POST', '/api/tokens', { ...body(), expires_days: form.expires_days.value ? Number(form.expires_days.value) : null });
+                form.style.display = 'none';
+                document.getElementById('tk-created').style.display = '';
+                document.getElementById('tk-value').value = t.token;
+                document.getElementById('tk-curl').textContent = `curl -H "Authorization: Bearer ${t.token}" ${location.origin}/api/houses`;
+            }
+            load();
+        } catch (err) { WL.formError('tk-modal', err); }
+    });
+    document.getElementById('tk-revoke').addEventListener('click', async () => {
+        if (!editing || !confirm(WL.t('Revoke {name}? Tools using it will stop working.', { name: editing.name }))) return;
+        try { await WL.api('POST', `/api/tokens/${editing.id}/revoke`); WL.toast(WL.t('Token revoked')); WL.closeModal('tk-modal'); load(); }
+        catch (err) { WL.formError('tk-modal', err); }
+    });
+    document.getElementById('tk-copy').addEventListener('click', () => { const i = document.getElementById('tk-value'); i.select(); navigator.clipboard?.writeText(i.value); WL.toast(WL.t('Copied')); });
+    document.getElementById('tk-new').addEventListener('click', () => open(null));
+    document.getElementById('tk-table').addEventListener('click', async (e) => {
+        const ed = e.target.closest('[data-edit]');
+        if (ed) open(tokens.find(t => t.id === Number(ed.dataset.edit)));
+        const del = e.target.closest('[data-del]');
+        if (del && confirm(WL.t('Delete this revoked token from the list?'))) {
+            try { await WL.api('DELETE', `/api/tokens/${del.dataset.del}`); load(); } catch (err) { WL.toast(err.message, true); }
+        }
+    });
+    load();
+})();
+</script>
+{% endblock %}

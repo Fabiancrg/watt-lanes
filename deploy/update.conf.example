@@ -1,0 +1,25 @@
+# /etc/watt-lanes/update.conf — settings of watt-lanes-update.sh (all optional; the defaults are shown)
+
+# Where the builds come from: the "latest" release, rebuilt on each merge to main
+#REPO=Fabiancrg/watt-lanes
+#TAG=latest
+
+# The .pyz your watt-lanes.service runs (ExecStart=... /opt/watt-lanes/watt_lanes.pyz --config ...)
+PYZ=/opt/watt-lanes/watt_lanes.pyz
+SERVICE=watt-lanes.service
+# The Python the service runs it with: the build for its version is downloaded
+PYTHON=python3
+
+# Checked after the restart (https and self-signed certificates work too)
+HEALTH_URL=http://127.0.0.1:8000/api/health
+#HEALTH_TIMEOUT=90
+
+# While a build is being published, its download is tried again: how many times, and the seconds in between
+#RETRIES=6
+#RETRY_DELAY=20
+
+# The SQLite database (data_dir/watt_lanes.db): copied before each update, put back if the new version fails
+#DB_FILE=/home/wattlanes/.watt-lanes/watt_lanes.db
+
+# The service user's shiv folder (~/.shiv): each version is extracted there; older ones are removed
+#SHIV_DIR=/home/wattlanes/.shiv

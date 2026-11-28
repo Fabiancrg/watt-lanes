@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ {"signup": t("Request access"), "verify": t("Confirm your address"), "invite": t("Join")}[mode] }} · Watt-lanes</title>
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+    <script>
+        (() => { let t = null; try { t = localStorage.getItem('wl-theme'); } catch (e) {}
+          if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          document.documentElement.setAttribute('data-theme', t); })();
+    </script>
+    <link rel="stylesheet" href="/static/css/app.css?v={{ asset_version }}">
+    <style>
+        body { display: flex; align-items: center; justify-content: center; }
+        .login-box { width: 100%; max-width: 460px; }
+        .login-box h1 { font-size: var(--font-xl); margin-bottom: 4px; }
+        .login-box .field { margin-bottom: 14px; }
+        .login-box .btn { width: 100%; justify-content: center; margin-top: 6px; }
+        .done { display: none; }
+    </style>
+</head>
+<body>
+{% include "_language.html" %}
+<div class="content login-box">
+    <h1>⚡ Watt-lanes</h1>
+    <div class="form-error" id="err"></div>
+
+    {% if mode == 'signup' %}
+    <div id="ask">
+        <p class="muted" style="margin-bottom:18px">{{ t("Ask for a space of your own to follow the electricity of your houses. You confirm your e-mail address, then an administrator reviews your request.") }}</p>
+        <form id="form" autocomplete="on">
+            <div class="field"><label>{{ t("Your name") }} *</label><input type="text" name="full_name" required minlength="2" maxlength="100" autocomplete="name" autofocus></div>
+            <div class="field"><label>{{ t("E-mail") }} *</label><input type="email" name="email" required maxlength="200" autocomplete="email"></div>
+            <div class="field"><label>{{ t("Name of your group") }} *</label><input type="text" name="group_name" required minlength="2" maxlength="100" placeholder="{{ t("e.g. Dupont family") }}"><div class="hint">{{ t("Who will share houses with you: your family, your customers, your company…") }}</div></div>
+            <div class="field"><label>{{ t("Message for the administrator") }}</label><textarea name="message" rows="3" maxlength="1000" placeholder="{{ t("Who you are, how many houses…") }}"></textarea></div>
+            <button class="btn" type="submit">{{ t("Send my request") }}</button>
+        </form>
+    </div>
+    <div class="done" id="done"><div class="note">📧 {{ t("Check your mailbox: we sent you a link to confirm your address. Your request reaches the administrator once you have clicked it.") }}</div></div>
+    <p class="muted small" style="text-align:center;margin-top:14px"><a href="/login">{{ t("Already have an account? Sign in") }}</a></p>
+
+    {% elif mode == 'verify' %}
+    <p class="muted" id="wait">{{ t("Confirming your address…") }}</p>
+    <div class="done" id="done"><div class="note">✓ {{ t("Your address is confirmed. An administrator will review your request; you will receive an e-mail with a link to choose your password.") }}</div></div>
+    <p class="muted small" style="text-align:center;margin-top:14px"><a href="/login">{{ t("Back to the sign-in page") }}</a></p>
+
+    {% else %}
+    <p class="muted" id="wait">{{ t("Reading the invitation…") }}</p>
+    <div id="ask" style="display:none">
+        <p class="muted" style="margin-bottom:18px" id="intro"></p>
+        <form id="form" autocomplete="off">
+            <div class="field" id="f-username"><label>{{ t("Username") }} *</label><input type="text" name="username" minlength="2" maxlength="50" pattern="[A-Za-z0-9._@\-]+" autocapitalize="none" spellcheck="false" autocomplete="username"><div class="hint">{{ t("Letters, digits, dot, dash, underscore") }}</div></div>
+            <div class="field" id="f-name"><label>{{ t("Your name") }}</label><input type="text" name="full_name" maxlength="100" autocomplete="name"></div>
+            <div class="field" id="f-password"><label>{{ t("Password") }} *</label><input type="password" name="password" minlength="8" autocomplete="new-password"><div class="hint">{{ t("At least 8 characters.") }}</div></div>
+            <button class="btn" type="submit" id="go">{{ t("Join") }}</button>
+        </form>
+    </div>
+    <div class="done" id="done"><div class="note">✓ {{ t("Your account is ready.") }} <a href="/login">{{ t("Sign in with single sign-on") }}</a>.</div></div>
+    {% endif %}
+</div>
+<script>
+(() => {
+    const $ = (id) => document.getElementById(id);
+    const token = new URLSearchParams(location.search).get('token') || '';
+    const fail = (msg) => { $('err').textContent = msg; $('err').style.display = 'block'; const w = $('wait'); if (w) w.style.display = 'none'; };
+    async function call(method, url, body) {
+        const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : (data.detail || []).map(d => d.msg.replace(/^Value error, /, '')).join('\n') || T('Error {status}', { status: r.status }));
+        return data;
+    }
+    const mode = {{ mode|tojson }};
+
+    if (mode === 'signup') {
+        $('form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            $('err').style.display = 'none';
+            try { await call('POST', '/api/signup', Object.fromEntries(new FormData(e.target))); $('ask').style.display = 'none'; $('done').style.display = 'block'; }
+            catch (err) { fail(err.message); }
+        });
+    } else if (mode === 'verify') {
+        call('POST', '/api/signup/verify', { token }).then(() => { $('wait').style.display = 'none'; $('done').style.display = 'block'; }).catch(err => fail(err.message));
+    } else {
+        let info = null;
+        call('GET', `/api/invitations/open?token=${encodeURIComponent(token)}`).then((d) => {
+            info = d;
+            $('wait').style.display = 'none';
+            $('ask').style.display = 'block';
+            const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const values = { group: `<b>${esc(d.group_name)}</b>`, username: `<b>${esc(d.username)}</b>`, who: esc(d.invited_by || T('A manager')), email: esc(d.email) };
+            $('intro').innerHTML = d.username
+                ? (d.password_login ? T('Welcome! Your group {group} is ready. Your username is {username}: choose your password.', values) : T('Welcome! Your group {group} is ready. Your username is {username}.', values))
+                : T('{who} invites you to join the group {group} ({email}).', values);
+            $('f-username').style.display = $('f-name').style.display = d.username ? 'none' : '';
+            $('f-password').style.display = d.password_login ? '' : 'none';
+            const f = $('form');
+            f.username.required = !d.username; f.password.required = d.password_login;
+            if (!d.username) f.full_name.value = d.full_name || '';
+            $('go').textContent = d.username ? T('Choose my password and sign in') : T('Join the group');
+            if (d.username && !d.password_login) $('go').textContent = T('Activate my account');
+        }).catch(err => fail(err.message));
+        $('form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            $('err').style.display = 'none';
+            const f = e.target;
+            try {
+                await call('POST', '/api/invitations/accept', { token, username: f.username.value || null, full_name: f.full_name.value || null, password: f.password.value || null });
+                if (info.password_login) location.href = '/'; else { $('ask').style.display = 'none'; $('done').style.display = 'block'; }
+            } catch (err) { fail(err.message); }
+        });
+    }
+})();
+</script>
+</body>
+</html>

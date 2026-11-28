@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ t("Set up") if mode == "setup" else t("Sign in") }} · Watt-lanes</title>
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+    <script>
+        (() => { let t = null; try { t = localStorage.getItem('wl-theme'); } catch (e) {}
+          if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          document.documentElement.setAttribute('data-theme', t); })();
+    </script>
+    <link rel="stylesheet" href="/static/css/app.css?v={{ asset_version }}">
+    <style>
+        body { display: flex; align-items: center; justify-content: center; }
+        .login-box { width: 100%; max-width: 400px; }
+        .login-box h1 { font-size: var(--font-xl); margin-bottom: 4px; }
+        .login-box .field { margin-bottom: 14px; }
+        .login-box .btn { width: 100%; justify-content: center; margin-top: 6px; }
+    </style>
+</head>
+<body>
+{% include "_language.html" %}
+<div class="content login-box">
+    <h1>⚡ Watt-lanes</h1>
+    {% if mode == 'setup' %}
+    <p class="muted" style="margin-bottom:18px">{{ t("Welcome! Create the first <b>administrator</b> account. You can add the other users afterwards (Users page).") }}</p>
+    {% else %}
+    <p class="muted" style="margin-bottom:18px">{{ t("Sign in to record and follow your charging sessions.") }}</p>
+    {% endif %}
+    <div class="form-error" id="err" {% if error %}style="display:block"{% endif %}>{{ error or '' }}</div>
+    {% if sso.enabled %}
+    <a class="btn" id="sso-btn" href="/auth/sso/login" style="width:100%;justify-content:center;margin-bottom:14px">🔐 {{ t("Sign in with {name}", name=sso.name) }}</a>
+    {% if sso.local_login %}<p class="muted small" style="text-align:center;margin-bottom:10px">{{ t("or with your Watt-lanes password") }}</p>{% endif %}
+    {% endif %}
+    <form id="form" {% if not sso.local_login %}style="display:none"{% endif %}>
+        <div class="field"><label>{{ t("Username") }}</label><input type="text" name="username" required autofocus autocomplete="username" autocapitalize="none" spellcheck="false"></div>
+        {% if mode == 'setup' %}
+        <div class="field"><label>{{ t("Full name") }}</label><input type="text" name="full_name" autocomplete="name"></div>
+        {% endif %}
+        <div class="field"><label>{{ t("Password") }}</label><input type="password" name="password" required autocomplete="{{ 'new-password' if mode == 'setup' else 'current-password' }}" {{ 'minlength=8' if mode == 'setup' }}>
+            {% if mode == 'setup' %}<div class="hint">{{ t("At least 8 characters.") }}</div>{% endif %}</div>
+        <button class="btn" type="submit">{{ t("Create administrator") if mode == "setup" else t("Sign in") }}</button>
+    </form>
+    {% if signup and mode != 'setup' %}<p class="muted small" style="text-align:center;margin-top:14px">{{ t("No account yet?") }} <a href="/signup">{{ t("Request access") }}</a></p>{% endif %}
+</div>
+<script>
+(() => {  // keep the page to come back to after single sign-on
+    const next = new URLSearchParams(location.search).get('next');
+    const sso = document.getElementById('sso-btn');
+    if (sso && next) sso.href = `/auth/sso/login?next=${encodeURIComponent(next)}`;
+})();
+document.getElementById('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = document.getElementById('err');
+    err.style.display = 'none';
+    const body = Object.fromEntries(new FormData(e.target));
+    const r = await fetch({{ ('/api/auth/setup' if mode == 'setup' else '/api/auth/login')|tojson }}, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (r.ok) {
+        const next = new URLSearchParams(location.search).get('next');
+        location.href = next && next.startsWith('/') && !next.startsWith('//') ? next : '/';
+        return;
+    }
+    const data = await r.json().catch(() => ({}));
+    err.textContent = typeof data.detail === 'string' ? data.detail : (data.detail || []).map(d => d.msg).join('\n') || T('Sign-in failed');
+    err.style.display = 'block';
+});
+</script>
+</body>
+</html>

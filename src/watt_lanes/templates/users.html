@@ -1,0 +1,233 @@
+{% extends "base.html" %}
+{% block title %}{{ t("Users") }} · Watt-lanes{% endblock %}
+{% block content %}
+<div class="content">
+    <div class="page-head">
+        <h2>{{ t("Users & house access") if 'users:manage' in can else t("Members of your group") }}</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn" id="invite-btn" title="{{ t("Send a link by e-mail: the person chooses their username and password") }}">✉ {{ t("Invite by e-mail") }}</button>
+            <button class="btn btn-ghost" id="add-user">＋ {{ t("Add a user") if 'users:manage' in can else t("Add a member") }}</button>
+        </div>
+    </div>
+    {% if 'users:manage' in can %}
+    <p class="muted small" style="margin-bottom:12px">{{ t("Each user belongs to a <b>group</b> (who shares houses, see <a href=\"/groups\">Groups</a>), has a <b>global role</b> (app-wide permissions; a role marked <i>all houses</i>, like Administrator or Analyst, also applies to every house of every group) and a <b>role on each house</b> they work with (e.g. Owner of one house, Viewer of another). A <b>group manager</b> has every right on the houses of the group and adds its houses, data sources and members. Roles and their permissions are edited on the <a href=\"/roles\">Roles</a> page.") }}</p>
+    {% else %}
+    <p class="muted small" style="margin-bottom:12px" id="group-info">{{ t("The members of your group. Give each one a <b>role on the houses</b> they follow (e.g. Owner of one house, Viewer of another). As a group manager you have every right on the group's houses.") }}</p>
+    {% endif %}
+    <div class="table-wrap" id="users-table"><p class="muted">{{ t("Loading…") }}</p></div>
+    <div id="invitations" style="margin-top:18px"></div>
+</div>
+
+<div class="modal" id="invite-modal">
+    <div class="modal-box" style="max-width:620px">
+        <h3><span>✉ {{ t("Invite by e-mail") }}</span><button class="icon-btn" data-close title="{{ t("Close") }}">✕</button></h3>
+        <div class="form-error"></div>
+        <form id="invite-form" autocomplete="off">
+            <p class="muted small" style="margin-bottom:12px">{{ t("The person receives a link (valid 7 days) to choose a username and a password, and joins the group. An invitation counts in the group's member limit.") }}</p>
+            <div class="form-grid">
+                <div class="field span-2"><label>{{ t("E-mail") }} *</label><input type="email" name="email" required maxlength="200" autofocus></div>
+                <div class="field span-2"><label>{{ t("Name") }}</label><input type="text" name="full_name" maxlength="100"></div>
+                <div class="field span-all" data-admin-only><label>{{ t("Group") }}</label><select name="group_id"></select></div>
+                <div class="field span-all"><label>{{ t("Role on each house") }}</label>
+                    <div class="imp-grid" style="max-height:220px"><table><thead><tr><th>{{ t("House") }}</th><th style="min-width:200px">{{ t("Role") }}</th></tr></thead><tbody id="if-houses"></tbody></table></div></div>
+            </div>
+            <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>{{ t("Cancel") }}</button><button type="submit" class="btn">✉ {{ t("Send the invitation") }}</button></div>
+        </form>
+    </div>
+</div>
+
+<div class="modal" id="user-modal">
+    <div class="modal-box" style="max-width:720px">
+        <h3><span id="uf-title">{{ t("User") }}</span><button class="icon-btn" data-close title="{{ t("Close") }}">✕</button></h3>
+        <div class="form-error"></div>
+        <form id="user-form" autocomplete="off">
+            <div class="form-grid">
+                <div class="field"><label>{{ t("Username") }} *</label><input type="text" name="username" required minlength="2" maxlength="50" pattern="[A-Za-z0-9._@\-]+" autocapitalize="none" autofocus></div>
+                <div class="field"><label>{{ t("Full name") }}</label><input type="text" name="full_name" maxlength="100"></div>
+                <div class="field span-2"><label>{{ t("E-mail") }}</label><input type="text" name="email" maxlength="200"><div class="hint">{{ t("Also used to link the account at the first single sign-on") }}</div></div>
+                <div class="field span-2"><label>{{ t("Global role") }}</label><select name="role_id"></select><div class="hint" id="uf-role-hint"></div></div>
+                <div class="field span-2" data-admin-only><label>{{ t("Group") }}</label><select name="group_id"></select><div class="hint">{{ t("Who this user shares houses with") }}</div></div>
+                <div class="field span-2" data-admin-only><label class="check" style="margin-top:22px"><input type="checkbox" name="group_manager"> {{ t("Group manager") }}</label><div class="hint">{{ t("Every right on the group's houses; adds its houses, data sources and members") }}</div></div>
+                <div class="field span-2"><label id="uf-pw-label">{{ t("Password") }}</label><input type="password" name="password" minlength="8" autocomplete="new-password"><div class="hint" id="uf-pw-hint"></div></div>
+                <div class="field span-all"><label>{{ t("Role on each house") }}</label>
+                    <div class="imp-grid" style="max-height:260px"><table><thead><tr><th>{{ t("House") }}</th><th style="min-width:200px">{{ t("Role") }}</th></tr></thead><tbody id="uf-houses"></tbody></table></div>
+                    <div class="hint" id="uf-houses-hint"></div></div>
+                <div class="field span-all"><label class="check"><input type="checkbox" name="active" checked> {{ t("Active (can sign in)") }}</label></div>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-danger left" id="uf-delete">🗑 {{ t("Delete") }}</button>
+                <button type="button" class="btn btn-ghost" id="uf-signout" title="{{ t("End all this user's sign-ins") }}">↪ {{ t("Sign out everywhere") }}</button>
+                <button type="button" class="btn btn-ghost" data-close>{{ t("Cancel") }}</button>
+                <button type="submit" class="btn">💾 {{ t("Save") }}</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+    const form = document.getElementById('user-form');
+    let users = [], houses = [], roles = [], editing = null, grants = {};
+    const role = (id) => roles.find(r => r.id === id);
+    const admin = WL.can('users:manage');
+    // Roles a group manager may give as global role: those with house permissions only
+    const privileged = (r) => r.all_houses || r.permissions.some(p => !/^(house|sensors|tariffs):/.test(p));
+    const groupCars = (groupId) => houses.filter(c => admin ? (groupId == null || c.group_id === groupId || (editing?.grants || []).some(g => g.house_id === c.id)) : c.group_id === WL.me.group_id);
+    const houseName = (id) => (houses.find(c => c.id === id) || {}).name || `#${id}`;
+    const when = (iso) => iso ? new Date(iso).toLocaleString(WL.locale, { dateStyle: 'medium', timeStyle: 'short' }) : WL.t('never');
+
+    function roleHint() {
+        const r = role(Number(form.role_id.value));
+        document.getElementById('uf-role-hint').textContent = !r ? WL.t('No global role: only the houses below.')
+            : r.all_houses ? WL.t('{name} applies to every house — the roles below can add rights on specific houses.', { name: r.name }) : (r.description || '');
+        document.getElementById('uf-houses-hint').textContent = r && r.permissions.includes('*') ? WL.t('Not needed: this global role already gives everything on every house.') : '';
+    }
+
+    function open(u) {
+        editing = u;
+        form.reset();
+        document.getElementById('uf-title').textContent = u ? WL.t('Edit {name}', { name: u.username }) : WL.t('New user');
+        document.getElementById('uf-delete').style.display = u && u.id !== WL.me.id ? '' : 'none';
+        document.getElementById('uf-signout').style.display = u ? '' : 'none';
+        document.getElementById('uf-pw-label').textContent = u && u.has_password ? WL.t('New password') : WL.t('Password');
+        document.getElementById('uf-pw-hint').textContent = u
+            ? (u.has_password ? WL.t('Leave empty to keep it. Changing it signs the user out.') : WL.t('No password: signs in with single sign-on. Set one to allow password sign-in.'))
+            : WL.t('At least 8 characters. Leave empty for a user who signs in with single sign-on only.');
+        form.role_id.innerHTML = `<option value="">— ${WL.t('none')} —</option>` + roles.filter(r => admin || !privileged(r) || r.id === u?.role_id)
+            .map(r => `<option value="${r.id}">${WL.esc(r.name)}${r.all_houses ? ' ' + WL.t('(all houses)') : ''}</option>`).join('');
+        form.querySelectorAll('[data-admin-only]').forEach(el => { el.style.display = admin ? '' : 'none'; });
+        form.group_id.innerHTML = `<option value="">— ${WL.t('none')} —</option>` + (WL.groups || []).map(g => `<option value="${g.id}">${WL.esc(g.name)} (${g.members}/${g.max_members})</option>`).join('');
+        form.group_id.value = String(u ? (u.group_id ?? '') : (WL.me.group_id ?? ''));
+        grants = Object.fromEntries((u?.grants || []).map(g => [g.house_id, g.role_id]));
+        fillCars();
+        if (u) WL.fillForm(form, { ...u, password: '', group_id: u.group_id ?? '' });
+        else { form.active.checked = true; form.role_id.value = String((roles.find(r => r.name === 'Viewer') || {}).id || ''); }
+        roleHint();
+        WL.openModal('user-modal');
+    }
+
+    /* The houses of the user's group (plus those the user already has a role on), with the roles chosen so far */
+    function fillCars() {
+        const list = groupCars(Number(form.group_id.value) || null);
+        document.getElementById('uf-houses').innerHTML = list.length ? list.map(c => `<tr><td>${WL.houseDot(c.id)}${WL.esc(c.name)}${c.active ? '' : ` <span class="muted">${WL.t('(inactive)')}</span>`}</td>
+            <td><select data-house="${c.id}"><option value="">— ${WL.t('no access')} —</option>${roles.map(r => `<option value="${r.id}" ${grants[c.id] === r.id ? 'selected' : ''}>${WL.esc(r.name)}</option>`).join('')}</select></td></tr>`).join('')
+            : `<tr><td colspan="2" class="muted">${WL.t('No house in this group yet.')}</td></tr>`;
+    }
+
+    function render() {
+        document.getElementById('users-table').innerHTML = `<table><thead><tr><th>${WL.t('Username')}</th><th>${WL.t('Name')}</th><th>${WL.t('Global role')}</th><th>${WL.t('House access')}</th><th class="hide-sm">${WL.t('Last sign-in')}</th><th>${WL.t('Status')}</th><th></th></tr></thead><tbody>
+            ${users.map(u => {
+                const r = role(u.role_id);
+                const access = r && r.permissions.includes('*') ? `<span class="muted">${WL.t('every house (administrator)')}</span>`
+                    : [r && r.all_houses ? `<span class="muted">${WL.t('all houses as {role}', { role: WL.esc(r.name) })}</span>` : '', ...u.grants.map(g => `${WL.houseDot(g.house_id)}${WL.esc(houseName(g.house_id))}: ${WL.esc(role(g.role_id)?.name || '?')}`)].filter(Boolean).join('<br>')
+                    || `<span class="badge badge-warn">${WL.t('no house')}</span>`;
+                return `<tr>
+                <td><strong>${WL.esc(u.username)}</strong>${u.id === WL.me.id ? ` <span class="muted small">${WL.t('(you)')}</span>` : ''}
+                    ${admin && u.group_name && WL.groups.length > 1 ? `<br><span class="muted small">👥 ${WL.esc(u.group_name)}</span>` : ''}${u.group_manager ? ` <span class="badge badge-info" title="${WL.esc(WL.t('Manages the houses, data sources and members of the group'))}">👥 ${WL.t('Manager')}</span>` : ''}
+                    ${u.sso ? `<br><span class="badge badge-info" title="${WL.esc(WL.t('Linked to a single sign-on account'))}">🔐 SSO</span>` : ''}${u.has_password ? '' : ` <span class="muted small">${WL.t('no password')}</span>`}</td>
+                <td>${WL.esc(u.full_name || '')}${u.email ? `<br><span class="muted small">${WL.esc(u.email)}</span>` : ''}</td>
+                <td>${r ? `<span class="badge badge-info">${WL.esc(r.name)}</span>` : '<span class="muted">—</span>'}</td>
+                <td class="small">${access}</td>
+                <td class="hide-sm">${when(u.last_login)}</td>
+                <td>${u.active ? `<span class="badge badge-ok">${WL.t('Enabled')}</span>` : `<span class="badge badge-err">${WL.t('Disabled')}</span>`}</td>
+                <td><button class="btn btn-ghost btn-sm" data-edit="${u.id}">✏ ${WL.t('Edit')}</button></td></tr>`;
+            }).join('')}</tbody></table>`;
+    }
+
+    async function load() {
+        try {
+            [users, houses, roles] = await Promise.all([WL.api('GET', '/api/users'), WL.loadHouses(), WL.api('GET', '/api/roles'), WL.loadGroups()]);
+            const mine = WL.groups.find(g => g.id === WL.me.group_id), info = document.getElementById('group-info');
+            if (info && mine) info.insertAdjacentHTML('beforeend', ' ' + WL.t('<b>{group}</b>: {n} of {max} member(s) allowed (the limit is set by an administrator).', { group: WL.esc(mine.name), n: mine.members, max: mine.max_members }));
+            render();
+            loadInvitations();
+        }
+        catch (err) { WL.toast(err.message, true); }
+    }
+
+    form.role_id.addEventListener('change', roleHint);
+    form.group_id.addEventListener('change', fillCars);
+    document.getElementById('uf-houses').addEventListener('change', (e) => { if (e.target.dataset.house) grants[Number(e.target.dataset.house)] = Number(e.target.value) || undefined; });
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const body = WL.formData(form);
+        body.role_id = body.role_id ? Number(body.role_id) : null;
+        body.group_id = body.group_id ? Number(body.group_id) : null;
+        body.grants = [...document.querySelectorAll('#uf-houses select')].filter(s => s.value).map(s => ({ house_id: Number(s.dataset.house), role_id: Number(s.value) }));
+        try {
+            const saved = editing ? await WL.api('PUT', `/api/users/${editing.id}`, body) : await WL.api('POST', '/api/users', body);
+            WL.toast(`${saved.username} saved`);
+            WL.closeModal('user-modal');
+            if (editing && editing.id === WL.me.id) { location.reload(); return; }  // my own permissions changed
+            load();
+        } catch (err) { WL.formError('user-modal', err); }
+    });
+    document.getElementById('uf-delete').addEventListener('click', async () => {
+        if (!editing || !confirm(WL.t('Delete {name}? Their sessions are kept.', { name: editing.username }))) return;
+        try { await WL.api('DELETE', `/api/users/${editing.id}`); WL.toast(WL.t('User deleted')); WL.closeModal('user-modal'); load(); }
+        catch (err) { WL.formError('user-modal', err); }
+    });
+    document.getElementById('uf-signout').addEventListener('click', async () => {
+        if (!editing || !confirm(WL.t("End all of {name}'s sign-ins?", { name: editing.username }))) return;
+        try { await WL.api('POST', `/api/users/${editing.id}/signout`); WL.toast(WL.t('{name} signed out everywhere', { name: editing.username })); }
+        catch (err) { WL.formError('user-modal', err); }
+    });
+    document.getElementById('add-user').addEventListener('click', () => open(null));
+
+    /* ── Invitations by e-mail ─────────────────────────────────────────── */
+    const inviteForm = document.getElementById('invite-form');
+    let invitations = [];
+    function inviteCars() {
+        const group = admin ? Number(inviteForm.group_id.value) || null : WL.me.group_id;
+        const list = houses.filter(c => c.group_id === group && c.active);
+        const viewer = (roles.find(r => r.name === 'Viewer') || {}).id;
+        document.getElementById('if-houses').innerHTML = list.length ? list.map(c => `<tr><td>${WL.houseDot(c.id)}${WL.esc(c.name)}</td>
+            <td><select data-house="${c.id}"><option value="">— ${WL.t('no access')} —</option>${roles.map(r => `<option value="${r.id}" ${r.id === viewer ? 'selected' : ''}>${WL.esc(r.name)}</option>`).join('')}</select></td></tr>`).join('')
+            : `<tr><td colspan="2" class="muted">${WL.t('No house in this group yet: roles can be given later.')}</td></tr>`;
+    }
+    function renderInvitations() {
+        const when = (iso) => new Date(iso).toLocaleDateString(WL.locale, { dateStyle: 'medium' });
+        document.getElementById('invitations').innerHTML = !invitations.length ? '' : `<h3 style="font-size:var(--font-md);margin-bottom:8px">${WL.t('Invitations waiting for an answer')}</h3>
+            <div class="table-wrap"><table><thead><tr><th>${WL.t('E-mail')}</th><th>${WL.t('Name')}</th>${admin ? `<th>${WL.t('Group')}</th>` : ''}<th>${WL.t('Sent by')}</th><th>${WL.t('Valid until')}</th><th></th></tr></thead><tbody>
+            ${invitations.map(i => `<tr><td>${WL.esc(i.email)}${i.new_group ? ` <span class="badge badge-info" title="${WL.esc(WL.t('The link sent after an approved sign-up request'))}">${WL.t('new group')}</span>` : ''}</td><td>${WL.esc(i.full_name || '')}</td>
+                ${admin ? `<td>👥 ${WL.esc(i.group_name)}</td>` : ''}<td>${WL.esc(i.invited_by || '')}</td>
+                <td>${i.expired ? `<span class="badge badge-err">${WL.t('expired')}</span>` : when(i.expires_at)}</td>
+                <td style="white-space:nowrap"><button class="btn btn-ghost btn-sm" data-resend="${i.id}">↻ ${WL.t('Send again')}</button> <button class="icon-btn" data-revoke="${i.id}" title="${WL.esc(WL.t('Withdraw the invitation'))}">✕</button></td></tr>`).join('')}</tbody></table></div>`;
+    }
+    async function loadInvitations() {
+        try { invitations = await WL.api('GET', '/api/invitations'); renderInvitations(); } catch (err) { /* e-mail not set up: no invitation */ }
+    }
+    document.getElementById('invite-btn').addEventListener('click', () => {
+        inviteForm.reset();
+        inviteForm.querySelectorAll('[data-admin-only]').forEach(el => { el.style.display = admin && (WL.groups || []).length > 1 ? '' : 'none'; });
+        inviteForm.group_id.innerHTML = (WL.groups || []).map(g => `<option value="${g.id}">${WL.esc(g.name)} (${g.members}/${g.max_members})</option>`).join('');
+        inviteForm.group_id.value = String(WL.me.group_id ?? '');
+        inviteCars();
+        WL.openModal('invite-modal');
+    });
+    inviteForm.group_id.addEventListener('change', inviteCars);
+    inviteForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const body = { email: inviteForm.email.value, full_name: inviteForm.full_name.value || null, group_id: admin ? Number(inviteForm.group_id.value) || null : null,
+            grants: [...document.querySelectorAll('#if-houses select')].filter(s => s.value).map(s => ({ house_id: Number(s.dataset.house), role_id: Number(s.value) })) };
+        try { await WL.api('POST', '/api/invitations', body); WL.closeModal('invite-modal'); WL.toast(WL.t('Invitation sent to {email}', { email: body.email })); loadInvitations(); }
+        catch (err) { WL.formError('invite-modal', err); }
+    });
+    document.getElementById('invitations').addEventListener('click', async (e) => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        try {
+            if (b.dataset.resend) { await WL.api('POST', `/api/invitations/${b.dataset.resend}/resend`, {}); WL.toast(WL.t('A new link was sent')); }
+            else if (b.dataset.revoke) { if (!confirm(WL.t('Withdraw this invitation? Its link stops working.'))) return; await WL.api('DELETE', `/api/invitations/${b.dataset.revoke}`); }
+            loadInvitations();
+        } catch (err) { WL.toast(err.message, true); }
+    });
+    document.getElementById('users-table').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-edit]');
+        if (b) open(users.find(u => u.id === Number(b.dataset.edit)));
+    });
+    load();
+})();
+</script>
+{% endblock %}

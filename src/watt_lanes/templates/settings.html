@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% block title %}{{ t("Single sign-on") }} · Watt-lanes{% endblock %}
+{% block content %}
+<div class="content">
+    <div class="page-head"><h2>{{ t("Single sign-on (OpenID Connect)") }}</h2></div>
+    <p class="muted small" style="margin-bottom:12px">{{ t("Sign in with <b>Authelia</b> (or Keycloak, Entra ID, Google…): the sign-in page shows a button that sends users to the identity provider. Users are found by their single sign-on account, else linked by username or e-mail, else created. Provider <b>groups</b> can set the global role.") }}</p>
+    <div class="form-error" id="sso-error"></div>
+    <form id="sso-form" autocomplete="off">
+        <fieldset><legend>{{ t("Provider") }}</legend>
+            <div class="form-grid">
+                <div class="field span-all"><label class="check"><input type="checkbox" name="enabled"> {{ t("Enable single sign-on") }}</label></div>
+                <div class="field"><label>{{ t("Button name") }}</label><input type="text" name="name" maxlength="50" placeholder="Authelia"></div>
+                <div class="field span-2"><label>{{ t("Issuer URL") }} *</label><input type="text" name="issuer" maxlength="300" placeholder="https://auth.example.com"><div class="hint">{{ t("Its /.well-known/openid-configuration is read") }}</div></div>
+                <div class="field"><label>{{ t("Client ID") }} *</label><input type="text" name="client_id" maxlength="200" placeholder="watt-lanes"></div>
+                <div class="field"><label>{{ t("Client secret") }} *</label><input type="password" name="client_secret" maxlength="500" autocomplete="new-password"><div class="hint" id="sso-secret-hint"></div></div>
+                <div class="field"><label>{{ t("Client authentication") }}</label><select name="auth_method"><option value="client_secret_basic">client_secret_basic</option><option value="client_secret_post">client_secret_post</option></select></div>
+                <div class="field span-2"><label>{{ t("Scopes") }}</label><input type="text" name="scopes" maxlength="300"></div>
+                <div class="field span-2"><label>{{ t("Redirect URI") }}</label><input type="text" name="redirect_uri" maxlength="300"><div class="hint" id="sso-callback-hint"></div></div>
+                <div class="field"><label>{{ t("Username claim") }}</label><input type="text" name="username_claim" maxlength="50"></div>
+                <div class="field"><label>{{ t("Groups claim") }}</label><input type="text" name="groups_claim" maxlength="50"></div>
+                <div class="field span-all"><button type="button" class="btn btn-ghost" id="sso-test">🔎 {{ t("Test the provider") }}</button> <span class="small" id="sso-test-out"></span></div>
+            </div>
+        </fieldset>
+        <fieldset><legend>{{ t("Accounts and roles") }}</legend>
+            <div class="form-grid">
+                <div class="field span-all"><label class="check"><input type="checkbox" name="auto_create"> {{ t("Create the Watt-lanes account at the first sign-in") }}</label></div>
+                <div class="field span-2"><label>{{ t("Global role of new users") }}</label><select name="default_role_id"></select><div class="hint">{{ t("Houses are then given on the Users page (or by a group below)") }}</div></div>
+                <div class="field span-all"><label>{{ t("Group → global role (applied at each sign-in, first match wins)") }}</label>
+                    <div id="sso-groups"></div>
+                    <button type="button" class="btn btn-ghost btn-sm" id="sso-add-group">＋ {{ t("Add a mapping") }}</button></div>
+                <div class="field span-all"><label class="check"><input type="checkbox" name="local_login"> {{ t("Also allow username / password sign-in") }}</label>
+                    <div class="hint">{{ t("Untick to make single sign-on the only way in. If you get locked out, set <code>\"allow_local_login\": true</code> in config.json (or ALLOW_LOCAL_LOGIN=1) and restart.") }}<span id="sso-override"></span></div></div>
+            </div>
+        </fieldset>
+        <div class="modal-actions"><button type="submit" class="btn">💾 {{ t("Save") }}</button></div>
+    </form>
+</div>
+<div class="content">
+    <div class="page-head"><h2>{{ t("Authelia configuration") }}</h2></div>
+    <p class="muted small" style="margin-bottom:8px">{{ t("Add Watt-lanes as an OpenID Connect client in Authelia's <code>configuration.yml</code> (generate the secret's digest with <code>authelia crypto hash generate pbkdf2</code>), then restart Authelia. The address under <code>redirect_uris</code> must be exactly the redirect URI above:") }}</p>
+    <pre id="authelia-yaml" style="background:var(--bg-surface-alt);padding:12px;border-radius:8px;overflow:auto;font-size:var(--font-sm)"></pre>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+    const form = document.getElementById('sso-form');
+    let roles = [], cfg = null;
+    const roleOptions = (sel) => `<option value="">— ${WL.t('none')} —</option>` + roles.map(r => `<option value="${r.id}" ${r.id === sel ? 'selected' : ''}>${WL.esc(r.name)}</option>`).join('');
+    function groupRow(g = {}) {
+        const div = document.createElement('div');
+        div.style.cssText = 'display:flex;gap:8px;margin-bottom:6px';
+        div.innerHTML = `<input type="text" data-group placeholder="${WL.esc(WL.t('Group, e.g. energy-admins'))}" value="${WL.esc(g.group || '')}" style="flex:1">
+            <select data-group-role style="flex:1">${roleOptions(g.role_id)}</select><button type="button" class="icon-btn" title="${WL.esc(WL.t('Remove'))}">✕</button>`;
+        div.querySelector('button').addEventListener('click', () => div.remove());
+        document.getElementById('sso-groups').appendChild(div);
+    }
+    /* The address the provider must send users back to. The browser knows the public address of this site;
+       the server only knows how it is reached (behind a reverse proxy: often http:// or an internal name). */
+    const publicCallback = `${location.origin}/auth/sso/callback`;
+    function callbackHint() {
+        const hint = document.getElementById('sso-callback-hint');
+        const value = form.redirect_uri.value.trim();
+        const use = ` <a href="#" id="sso-use-callback">${WL.t('Use {url}', { url: WL.esc(publicCallback) })}</a>`;
+        if (!value) {
+            hint.innerHTML = cfg.default_callback_url === publicCallback ? WL.t('Empty: <code>{url}</code> is used (the address of this site followed by /auth/sso/callback).', { url: WL.esc(publicCallback) })
+                : '⚠ ' + WL.t("Empty: this server would use <code>{url}</code>, which isn't the address you reach it at (reverse proxy).", { url: WL.esc(cfg.default_callback_url) }) + use;
+        } else if (!/^https?:\/\/[^/]+.*\/auth\/sso\/callback$/.test(value)) {
+            hint.innerHTML = '⚠ ' + WL.t('Must be the public address of Watt-lanes followed by <code>/auth/sso/callback</code>: any other path answers “Not Found” after the sign-in.') + use;
+        } else {
+            hint.innerHTML = value === publicCallback ? WL.t('The address of this site: the same must be in the provider’s <code>redirect_uris</code> (see below).')
+                : WL.t('Not the address you are using now (<code>{url}</code>): fine if users reach Watt-lanes at the address entered.', { url: WL.esc(publicCallback) }) + use;
+        }
+    }
+    function yaml() {
+        const redirect = form.redirect_uri.value.trim() || cfg.default_callback_url;
+        callbackHint();
+        document.getElementById('authelia-yaml').textContent = `identity_providers:
+  oidc:
+    clients:
+      - client_id: '${form.client_id.value || 'watt-lanes'}'
+        client_name: 'Watt-lanes'
+        client_secret: '$pbkdf2-sha512$...'   # digest of the secret entered above
+        public: false
+        authorization_policy: 'two_factor'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+        redirect_uris:
+          - '${redirect}'
+        scopes: [${(form.scopes.value || 'openid profile email groups').split(/\s+/).map(s => `'${s}'`).join(', ')}]
+        response_types: ['code']
+        grant_types: ['authorization_code']
+        token_endpoint_auth_method: '${form.auth_method.value}'`;
+    }
+    function body() {
+        const b = WL.formData(form);
+        // An emptied text field is an empty value, not a missing one (e.g. the redirect URI: back to the default)
+        for (const k of ['name', 'issuer', 'client_id', 'scopes', 'redirect_uri', 'username_claim', 'groups_claim']) b[k] = (b[k] ?? '').trim();
+        b.default_role_id = b.default_role_id ? Number(b.default_role_id) : null;
+        b.group_roles = [...document.querySelectorAll('#sso-groups > div')].map(d => ({ group: d.querySelector('[data-group]').value.trim(), role_id: Number(d.querySelector('[data-group-role]').value) }))
+            .filter(g => g.group && g.role_id);
+        return b;
+    }
+    async function load() {
+        try {
+            [cfg, roles] = await Promise.all([WL.api('GET', '/api/settings/sso'), WL.api('GET', '/api/roles')]);
+            form.default_role_id.innerHTML = roleOptions(cfg.default_role_id);
+            WL.fillForm(form, { ...cfg, client_secret: '' });
+            form.default_role_id.value = cfg.default_role_id ?? '';
+            document.getElementById('sso-groups').innerHTML = '';
+            (cfg.group_roles || []).forEach(groupRow);
+            document.getElementById('sso-secret-hint').textContent = cfg.has_secret ? WL.t('Stored (encrypted): leave empty to keep it') : WL.t('Not set yet');
+            document.getElementById('sso-override').textContent = cfg.allow_local_login_override ? ' ' + WL.t('(allow_local_login is currently on in config.json)') : '';
+            yaml();
+        } catch (err) { WL.toast(err.message, true); }
+    }
+    form.addEventListener('input', yaml);
+    document.getElementById('sso-callback-hint').addEventListener('click', (e) => {
+        if (e.target.id !== 'sso-use-callback') return;
+        e.preventDefault();
+        form.redirect_uri.value = publicCallback;
+        yaml();
+    });
+    document.getElementById('sso-add-group').addEventListener('click', () => groupRow());
+    document.getElementById('sso-test').addEventListener('click', async () => {
+        const out = document.getElementById('sso-test-out');
+        out.textContent = WL.t('Reading…');
+        try {
+            const d = await WL.api('POST', '/api/settings/sso/test', body());
+            out.innerHTML = `<span class="badge badge-ok">✓ ${WL.t('Found')}</span> ${WL.esc(d.issuer)}${(d.scopes_supported || []).includes('groups') ? ' · ' + WL.t('supports groups') : ''}`;
+        } catch (err) { out.innerHTML = `<span class="badge badge-err">✖</span> ${WL.esc(err.message)}`; }
+    });
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const box = document.getElementById('sso-error');
+        box.style.display = 'none';
+        try { await WL.api('PUT', '/api/settings/sso', body()); WL.toast(WL.t('Single sign-on settings saved')); load(); }
+        catch (err) { box.textContent = err.message; box.style.display = 'block'; }
+    });
+    load();
+})();
+</script>
+{% endblock %}

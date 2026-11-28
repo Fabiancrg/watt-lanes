@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block title %}{{ t("Sign-up requests") }} · Watt-lanes{% endblock %}
+{% block content %}
+<div class="content">
+    <div class="page-head"><h2>{{ t("Sign-up requests") }}</h2></div>
+    <p class="muted small" style="margin-bottom:12px">{{ t("When sign-up requests are open, the sign-in page offers <b>Request access</b>: someone gives their name, e-mail and the name of their group, and confirms their address with a link sent by e-mail. You then <b>approve</b> the request here — their group is created with them as its manager, and they receive a link to choose their password — or <b>reject</b> it. Once in, a manager invites the other members of their group, within the size you allow.") }}</p>
+    <div id="settings" style="margin-bottom:16px"></div>
+    <div class="table-wrap" id="requests"><p class="muted">{{ t("Loading…") }}</p></div>
+</div>
+
+<div class="modal" id="approve-modal">
+    <div class="modal-box" style="max-width:520px">
+        <h3><span>✓ {{ t("Approve the request") }}</span><button class="icon-btn" data-close title="{{ t("Close") }}">✕</button></h3>
+        <div class="form-error"></div>
+        <form id="approve-form" autocomplete="off">
+            <p class="muted small" style="margin-bottom:12px" id="ap-intro"></p>
+            <div class="form-grid">
+                <div class="field span-2"><label>{{ t("Group name") }} *</label><input type="text" name="group_name" required minlength="2" maxlength="100"></div>
+                <div class="field"><label>{{ t("Members allowed") }} *</label><input type="number" name="max_members" required min="1" max="1000" step="1" inputmode="numeric"><div class="hint">{{ t("The manager included") }}</div></div>
+                <div class="field span-2"><label>{{ t("Username of the manager") }} *</label><input type="text" name="username" required minlength="2" maxlength="50" pattern="[A-Za-z0-9._@\-]+" autocapitalize="none"></div>
+            </div>
+            <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>{{ t("Cancel") }}</button><button type="submit" class="btn">✓ {{ t("Create the group and send the link") }}</button></div>
+        </form>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+    const $ = (id) => document.getElementById(id);
+    let settings = null, requests = [], approving = null;
+    const when = (iso) => iso ? new Date(iso).toLocaleString(WL.locale, { dateStyle: 'medium', timeStyle: 'short' }) : '';
+    const STATUS = { pending: [WL.t('To review'), 'badge-warn', '📨'], unverified: [WL.t('Address not confirmed yet'), 'badge', '⏳'], approved: [WL.t('Approved'), 'badge-ok', '✓'], rejected: [WL.t('Rejected'), 'badge-err', '✖'] };
+
+    function renderSettings() {
+        $('settings').innerHTML = `<div class="filters" style="align-items:end">
+            <div class="field"><label class="check"><input type="checkbox" id="su-enabled" ${settings.enabled ? 'checked' : ''}> ${WL.t('Open sign-up requests')}</label></div>
+            <div class="field"><label>${WL.t('Members allowed in a new group')}</label><input type="number" id="su-max" min="1" max="1000" step="1" value="${settings.default_max_members}" style="max-width:120px"></div>
+        </div>
+        ${!settings.mail_enabled ? `<div class="note">⚠ ${WL.t('Sign-up requests and invitations are sent by e-mail: set and enable the SMTP server first (<a href="/settings/email">Settings → E-mail</a>).')}</div>`
+            : settings.open ? `<div class="note">ℹ ${WL.t('Open: the sign-in page shows <i>Request access</i>')} → <code>${WL.esc(location.origin)}/signup</code></div>` : ''}`;
+    }
+    async function saveSettings() {
+        try { settings = await WL.api('PUT', '/api/signup/settings', { enabled: $('su-enabled').checked, default_max_members: Number($('su-max').value) || 5 }); WL.toast(WL.t('Saved')); }
+        catch (err) { WL.toast(err.message, true); settings = await WL.api('GET', '/api/signup/settings'); }
+        renderSettings();
+    }
+    function render() {
+        if (!requests.length) { $('requests').innerHTML = `<div class="empty-state"><h3>${WL.t('No request')}</h3><p>${WL.t('Requests appear here once their address is confirmed.')}</p></div>`; return; }
+        $('requests').innerHTML = `<table><thead><tr><th>${WL.t('Who')}</th><th>${WL.t('Group wished')}</th><th>${WL.t('Message')}</th><th>${WL.t('Received')}</th><th>${WL.t('Status')}</th><th></th></tr></thead><tbody>
+            ${requests.map(r => { const [label, cls, icon] = STATUS[r.status] || [r.status, 'badge', '']; return `<tr>
+                <td><strong>${WL.esc(r.full_name)}</strong><br><span class="muted small">${WL.esc(r.email)}</span></td>
+                <td>👥 ${WL.esc(r.group_name)}</td><td class="small" style="max-width:320px;white-space:pre-line">${WL.esc(r.message || '')}</td>
+                <td class="small">${when(r.verified_at || r.created_at)}</td>
+                <td><span class="badge ${cls}">${icon} ${label}</span>${r.decided_by ? `<br><span class="muted small">${WL.esc(r.decided_by)}, ${when(r.decided_at)}</span>` : ''}</td>
+                <td style="white-space:nowrap">${r.status === 'pending' ? `<button class="btn btn-sm" data-approve="${r.id}">✓ ${WL.t('Approve')}</button> <button class="btn btn-ghost btn-sm" data-reject="${r.id}">✖ ${WL.t('Reject')}</button>`
+                    : `<button class="icon-btn" data-delete="${r.id}" title="${WL.esc(WL.t('Remove from the list'))}">🗑</button>`}</td></tr>`; }).join('')}</tbody></table>`;
+    }
+    async function load() {
+        try { [settings, requests] = await Promise.all([WL.api('GET', '/api/signup/settings'), WL.api('GET', '/api/signup/requests')]); renderSettings(); render(); }
+        catch (err) { WL.toast(err.message, true); }
+    }
+    $('settings').addEventListener('change', saveSettings);
+    $('requests').addEventListener('click', async (e) => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        try {
+            if (b.dataset.approve) {
+                approving = requests.find(r => r.id === Number(b.dataset.approve));
+                const f = $('approve-form');
+                $('ap-intro').innerHTML = WL.t('<b>{name}</b> ({email}) becomes the manager of a new group, and receives a link to choose a password.', { name: WL.esc(approving.full_name), email: WL.esc(approving.email) });
+                WL.fillForm(f, { group_name: approving.group_name, max_members: settings.default_max_members,
+                    username: approving.email.split('@')[0].toLowerCase().replace(/[^a-z0-9._-]/g, '') });
+                WL.openModal('approve-modal');
+            } else if (b.dataset.reject) {
+                const r = requests.find(x => x.id === Number(b.dataset.reject));
+                if (!confirm(WL.t('Reject the request of {name}? They are told by e-mail.', { name: r.full_name }))) return;
+                await WL.api('POST', `/api/signup/requests/${r.id}/reject`, {});
+                WL.toast(WL.t('Request rejected')); load();
+            } else if (b.dataset.delete) {
+                await WL.api('DELETE', `/api/signup/requests/${b.dataset.delete}`); load();
+            }
+        } catch (err) { WL.toast(err.message, true); }
+    });
+    $('approve-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+            await WL.api('POST', `/api/signup/requests/${approving.id}/approve`, WL.formData(e.target));
+            WL.closeModal('approve-modal'); WL.toast(WL.t('Group created: the link was sent to {email}', { email: approving.email })); load();
+        } catch (err) { WL.formError('approve-modal', err); }
+    });
+    load();
+})();
+</script>
+{% endblock %}

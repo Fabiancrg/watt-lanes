@@ -1,0 +1,408 @@
+{% extends "base.html" %}
+{% block title %}{{ t("Setup") }} · Watt-lanes{% endblock %}
+{% block content %}
+<div class="content">
+    <div class="page-head">
+        <h2 id="title">{{ t("Setup") }}</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <a class="btn btn-ghost" href="/houses/{{ house_id }}">📈 {{ t("Measurements") }}</a>
+        </div>
+    </div>
+    <div class="tabs" id="tabs">
+        <button data-tab="devices" class="on">🔌 {{ t("Devices and sensors") }}</button>
+        <button data-tab="tariffs">💶 {{ t("Tariffs") }}</button>
+    </div>
+
+    <div data-pane="devices">
+        <div class="toolbar">
+            <span class="muted small grow">{{ t("Each device is measured by sensors of a data source. Several sensors of the same measurement add up (an inverted one is subtracted): a meter's import power minus its export power, its day and night counters…") }}</span>
+            <button class="btn btn-ghost" id="import-btn" style="display:none">⤓ {{ t("Import from the Energy dashboard") }}</button>
+            <button class="btn btn-ghost" id="backfill-btn" style="display:none">⏮ {{ t("Import the history") }}</button>
+            <button class="btn" id="add-device" style="display:none">＋ {{ t("Add a device") }}</button>
+        </div>
+        <div class="cards" id="devices"><p class="muted">{{ t("Loading…") }}</p></div>
+    </div>
+
+    <div data-pane="tariffs" style="display:none">
+        <div class="toolbar">
+            <span class="muted small grow">{{ t("The electricity contracts of the house over time. Prices per kWh all in (energy, grid fees, taxes). The capacity price applies to the highest quarter-hour average of each month.") }}</span>
+            <button class="btn" id="add-tariff" style="display:none">＋ {{ t("Add a tariff") }}</button>
+        </div>
+        <div class="table-wrap" id="tariffs"></div>
+    </div>
+</div>
+
+<div class="modal" id="device-modal">
+    <div class="modal-box">
+        <h3><span id="df-title">{{ t("Device") }}</span><button class="icon-btn" data-close title="{{ t("Close") }}">✕</button></h3>
+        <div class="form-error"></div>
+        <form id="device-form" autocomplete="off">
+            <div class="form-grid">
+                <div class="field"><label>{{ t("Kind") }} *</label><select name="kind" required></select></div>
+                <div class="field"><label>{{ t("Type") }}</label><select name="subtype"></select></div>
+                <div class="field span-2"><label>{{ t("Name") }} *</label><input type="text" name="name" required maxlength="100" autofocus></div>
+                <div class="field"><label>{{ t("Phase") }}</label><select name="phase"></select><div class="hint">{{ t("Where it is connected") }}</div></div>
+                <div class="field"><label>{{ t("Brand") }}</label><input type="text" name="brand" maxlength="100"></div>
+                <div class="field"><label>{{ t("Model") }}</label><input type="text" name="model" maxlength="100"></div>
+                <div class="field"><label>{{ t("Nominal power (W)") }}</label><input type="number" name="nominal_power_w" step="1" min="0"></div>
+                <div class="field" data-for="battery ev"><label>{{ t("Usable capacity (kWh)") }}</label><input type="number" name="capacity_kwh" step="0.1" min="0"></div>
+                <div class="field span-2" data-for="ev"><label>{{ t("Usual charger") }}</label><select name="linked_device_id"></select></div>
+                <div class="field span-all" data-for="ev_charger"><label class="check"><input type="checkbox" name="bidirectional"> {{ t("Bidirectional (V2H / V2G): it can give energy back to the house") }}</label></div>
+                <div class="field span-all"><label class="check"><input type="checkbox" name="controllable"> {{ t("Controllable: the optimizer may act on it (coming later)") }}</label></div>
+                <div class="field span-all"><label>{{ t("Notes") }}</label><textarea name="notes" rows="2"></textarea></div>
+                <div class="field span-all"><label class="check"><input type="checkbox" name="active" checked> {{ t("Active (untick to stop reading it; its history stays)") }}</label></div>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-danger left" id="df-delete">🗑 {{ t("Delete") }}</button>
+                <button type="button" class="btn btn-ghost" data-close>{{ t("Cancel") }}</button>
+                <button type="submit" class="btn">💾 {{ t("Save") }}</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div class="modal" id="sensor-modal">
+    <div class="modal-box" style="max-width:620px">
+        <h3><span id="sf-title">{{ t("Sensor") }}</span><button class="icon-btn" data-close title="{{ t("Close") }}">✕</button></h3>
+        <div class="form-error"></div>
+        <form id="sensor-form" autocomplete="off">
+            <div class="form-grid">
+                <div class="field span-2"><label>{{ t("Data source") }} *</label><select name="source_id" required></select></div>
+                <div class="field span-2"><label>{{ t("Measurement") }} *</label><select name="metric" required></select><div class="hint" id="sf-convention"></div></div>
+                <div class="field span-all"><label>{{ t("Entity") }} *</label><input type="text" name="entity_id" required list="dl-entities" placeholder="sensor.grid_power"><div class="hint" id="sf-entities"></div></div>
+                <div class="field span-all"><label class="check"><input type="checkbox" name="invert"> {{ t("Inverted: subtract it (or turn its sign) to follow the convention above") }}</label></div>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-danger left" id="sf-delete">🗑 {{ t("Delete") }}</button>
+                <button type="button" class="btn btn-ghost" data-close>{{ t("Cancel") }}</button>
+                <button type="submit" class="btn">💾 {{ t("Save") }}</button>
+            </div>
+        </form>
+        <datalist id="dl-entities"></datalist>
+    </div>
+</div>
+
+<div class="modal" id="import-modal">
+    <div class="modal-box" style="max-width:560px">
+        <h3><span>{{ t("Import from the Energy dashboard") }}</span><button class="icon-btn" data-close title="{{ t("Close") }}">✕</button></h3>
+        <div class="form-error"></div>
+        <form id="import-form">
+            <p class="muted small" style="margin-bottom:12px">{{ t("The grid, solar, battery and individual devices of Home Assistant's Energy dashboard become devices of this house, measured by their energy counters, and by the power sensor next to each counter when there is one (e.g. sensor.boiler_power next to sensor.boiler_energy_daily). Check the phases and the signs afterwards. Sensors already used are skipped.") }}</p>
+            <div class="form-grid">
+                <div class="field span-all"><label>{{ t("Data source") }}</label><select name="source_id" required></select></div>
+                <div class="field span-all"><label class="check"><input type="checkbox" name="power_suggestions" checked> {{ t("Also look for the power sensors") }}</label></div>
+            </div>
+            <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>{{ t("Cancel") }}</button><button type="submit" class="btn">⤓ {{ t("Import") }}</button></div>
+        </form>
+    </div>
+</div>
+
+<div class="modal" id="backfill-modal">
+    <div class="modal-box" style="max-width:520px">
+        <h3><span>{{ t("Import the history") }}</span><button class="icon-btn" data-close title="{{ t("Close") }}">✕</button></h3>
+        <div class="form-error"></div>
+        <form id="backfill-form">
+            <p class="muted small" style="margin-bottom:12px">{{ t("Reads Home Assistant's statistics of the sensors of this house: 5-minute ones for the last 10 days, hourly ones before (an hour is shared evenly between its quarters). Only the quarters not measured yet are filled. Sensors without a state class have no statistics.") }}</p>
+            <div class="form-grid"><div class="field span-all"><label>{{ t("Days back") }}</label><input type="number" name="days" min="1" max="3660" value="365"></div></div>
+            <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>{{ t("Cancel") }}</button><button type="submit" class="btn">⏮ {{ t("Import") }}</button></div>
+        </form>
+    </div>
+</div>
+
+<div class="modal" id="tariff-modal">
+    <div class="modal-box">
+        <h3><span id="tf-title">{{ t("Tariff") }}</span><button class="icon-btn" data-close title="{{ t("Close") }}">✕</button></h3>
+        <div class="form-error"></div>
+        <form id="tariff-form" autocomplete="off">
+            <div class="form-grid">
+                <div class="field span-2"><label>{{ t("Name") }} *</label><input type="text" name="name" required maxlength="100" placeholder="{{ t("Supplier and product") }}" autofocus></div>
+                <div class="field span-2"><label>{{ t("Kind") }} *</label><select name="kind"></select></div>
+                <div class="field"><label>{{ t("From") }} *</label><input type="date" name="valid_from" required></div>
+                <div class="field"><label>{{ t("Until") }}</label><input type="date" name="valid_to"><div class="hint">{{ t("Empty: until further notice") }}</div></div>
+                <div class="field"><label id="tf-import-label">{{ t("Import price") }} ({{ currency }}/kWh)</label><input type="number" name="import_price" step="0.00001"></div>
+                <div class="field"><label id="tf-export-label">{{ t("Export price") }} ({{ currency }}/kWh)</label><input type="number" name="export_price" step="0.00001"></div>
+                <div class="field" data-kind="dynamic"><label>{{ t("Import factor") }}</label><input type="number" name="import_factor" step="0.0001" min="0"><div class="hint">{{ t("× the market price") }}</div></div>
+                <div class="field" data-kind="dynamic"><label>{{ t("Export factor") }}</label><input type="number" name="export_factor" step="0.0001" min="0"></div>
+                <div class="field span-all" data-kind="tou">
+                    <label>{{ t("Periods (the first one that matches gives the price; outside them, the prices above)") }}</label>
+                    <div id="tf-periods"></div>
+                    <button type="button" class="btn btn-ghost btn-sm" id="tf-add-period">＋ {{ t("Add a period") }}</button>
+                </div>
+                <div class="field"><label>{{ t("Fixed per month") }} ({{ currency }})</label><input type="number" name="fixed_per_month" step="0.01" min="0"><div class="hint">{{ t("Subscription, meter…") }}</div></div>
+                <div class="field"><label>{{ t("Capacity price") }} ({{ currency }}/kW/{{ t("year") }})</label><input type="number" name="capacity_price" step="0.01" min="0"></div>
+                <div class="field"><label>{{ t("Minimum peak billed (kW)") }}</label><input type="number" name="capacity_min_kw" step="0.1" min="0" placeholder="2.5"></div>
+                <div class="field span-all"><label>{{ t("Notes") }}</label><textarea name="notes" rows="2"></textarea></div>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-danger left" id="tf-delete">🗑 {{ t("Delete") }}</button>
+                <button type="button" class="btn btn-ghost" data-close>{{ t("Cancel") }}</button>
+                <button type="submit" class="btn">💾 {{ t("Save") }}</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+    const HOUSE = {{ house_id }};
+    let house = null, devices = [], sources = [], tariffs = [];
+    const entityCache = {};
+    const DAYS = () => [WL.t('Mon'), WL.t('Tue'), WL.t('Wed'), WL.t('Thu'), WL.t('Fri'), WL.t('Sat'), WL.t('Sun')];
+
+    // ── Tabs ────────────────────────────────────────────────────────────
+    const showTab = (name) => {
+        document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+        document.querySelectorAll('[data-pane]').forEach(p => { p.style.display = p.dataset.pane === name ? '' : 'none'; });
+        history.replaceState(null, '', `#${name}`);
+    };
+    document.getElementById('tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
+
+    // ── Devices ─────────────────────────────────────────────────────────
+    const fmtValue = (s) => {
+        if (s.last_value == null) return '';
+        const unit = WL.catalogue.metric[s.metric]?.unit;
+        const v = unit === 'W' ? WL.watt(s.last_value) : `${WL.num(s.last_value, unit === 'kWh' ? 2 : 1)} ${unit}`;
+        return `${v} <span class="muted">· ${WL.ago(s.last_at)}</span>`;
+    };
+    function renderDevices() {
+        const box = document.getElementById('devices');
+        const canSensors = WL.canHouse('sensors:edit', HOUSE), canEdit = WL.canHouse('house:edit', HOUSE);
+        box.innerHTML = devices.map(d => `<div class="card">
+            <h3><span>${WL.kindIcon(d.kind)} ${WL.esc(d.name)}${d.active ? '' : ` <span class="badge badge-warn">${WL.t('Inactive')}</span>`}</span>
+                ${canEdit ? `<button class="btn btn-ghost btn-sm" data-device="${d.id}">✏</button>` : ''}</h3>
+            <div class="sub">${WL.esc(WL.kindLabel(d.kind))}${d.subtype ? ' · ' + WL.esc(WL.t((WL.catalogue.kind[d.kind].subtypes.find(s => s.code === d.subtype) || {}).label || d.subtype)) : ''} · ${d.phase === '3P' ? WL.t('three-phase') : d.phase}${d.nominal_power_w ? ' · ' + WL.watt(d.nominal_power_w) : ''}${d.capacity_kwh ? ' · ' + WL.num(d.capacity_kwh, 1) + ' kWh' : ''}</div>
+            ${d.sensors.map(s => `<div class="sensor-row">
+                <span title="${WL.esc(WL.t(WL.catalogue.conventions[d.kind]?.[s.metric.startsWith('power') ? 'power' : s.metric] || ''))}">${WL.esc(WL.metricLabel(s.metric))}${s.invert ? ' (−)' : ''}</span>
+                <code class="grow" title="${WL.esc(s.entity_id)} · ${WL.esc(s.source_name || '')}">${WL.esc(s.entity_id)}</code>
+                <span>${s.last_error ? `<span class="badge badge-err" title="${WL.esc(s.last_error)}">⚠</span>` : fmtValue(s)}</span>
+                ${canSensors ? `<button class="icon-btn" data-sensor="${s.id}" data-of="${d.id}" title="${WL.esc(WL.t('Edit'))}">✏</button>` : ''}
+            </div>`).join('') || `<p class="muted small">${WL.t('Not measured yet')}</p>`}
+            ${canSensors && sources.length ? `<button class="btn btn-ghost btn-sm" style="margin-top:8px" data-add-sensor="${d.id}">＋ ${WL.t('Add a sensor')}</button>` : ''}
+        </div>`).join('');
+        if (canSensors && !sources.length) box.insertAdjacentHTML('afterbegin', `<div class="note span-all" style="grid-column:1/-1">${WL.t('No data source yet: connect your Home Assistant on the Data sources page (an administrator or a manager of your group can).')}</div>`);
+    }
+
+    const dForm = document.getElementById('device-form');
+    let editingDevice = null;
+    function fillSubtypes(kind, current) {
+        const subs = WL.catalogue.kind[kind]?.subtypes || [];
+        dForm.subtype.innerHTML = `<option value="">—</option>` + subs.map(s => `<option value="${s.code}">${WL.esc(WL.t(s.label))}</option>`).join('');
+        dForm.subtype.value = current || '';
+        dForm.subtype.closest('.field').style.display = subs.length ? '' : 'none';
+        dForm.querySelectorAll('[data-for]').forEach(f => { f.style.display = f.dataset.for.split(' ').includes(kind) ? '' : 'none'; });
+    }
+    function openDevice(d) {
+        editingDevice = d;
+        dForm.reset();
+        const kinds = WL.catalogue.kinds.filter(k => k.code !== 'grid' || (d && d.kind === 'grid'));
+        dForm.kind.innerHTML = kinds.map(k => `<option value="${k.code}">${k.icon} ${WL.esc(WL.t(k.label))}</option>`).join('');
+        dForm.kind.disabled = !!d && d.kind === 'grid';
+        dForm.phase.innerHTML = [...house.phases, ...(house.phases.length > 1 ? ['3P'] : [])].map(p => `<option value="${p}">${p === '3P' ? WL.t('three-phase') : p}</option>`).join('');
+        dForm.linked_device_id.innerHTML = `<option value="">—</option>` + devices.filter(x => x.kind === 'ev_charger').map(x => `<option value="${x.id}">${WL.esc(x.name)}</option>`).join('');
+        if (d) WL.fillForm(dForm, d); else { dForm.active.checked = true; dForm.kind.value = 'production'; }
+        fillSubtypes(dForm.kind.value, d?.subtype);
+        document.getElementById('df-title').textContent = d ? WL.t('Edit {name}', { name: d.name }) : WL.t('New device');
+        document.getElementById('df-delete').style.display = d && d.kind !== 'grid' ? '' : 'none';
+        WL.openModal('device-modal');
+    }
+    dForm.kind.addEventListener('change', () => fillSubtypes(dForm.kind.value));
+    dForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const body = WL.formData(dForm);
+        if (dForm.kind.disabled) body.kind = 'grid';
+        body.linked_device_id = body.linked_device_id ? Number(body.linked_device_id) : null;
+        body.sort_order = editingDevice?.sort_order || 0;
+        try {
+            editingDevice ? await WL.api('PUT', `/api/devices/${editingDevice.id}`, body) : await WL.api('POST', `/api/houses/${HOUSE}/devices`, body);
+            WL.closeModal('device-modal'); WL.toast(WL.t('{name} saved', { name: body.name })); load();
+        } catch (err) { WL.formError('device-modal', err); }
+    });
+    document.getElementById('df-delete').addEventListener('click', async () => {
+        if (!editingDevice || !confirm(WL.t('Delete {name} and its measurements?', { name: editingDevice.name }))) return;
+        try { await WL.api('DELETE', `/api/devices/${editingDevice.id}`); WL.closeModal('device-modal'); load(); } catch (err) { WL.formError('device-modal', err); }
+    });
+    document.getElementById('add-device').addEventListener('click', () => openDevice(null));
+
+    // ── Sensors ─────────────────────────────────────────────────────────
+    const sForm = document.getElementById('sensor-form');
+    let sensorDevice = null, editingSensor = null;
+    async function fillEntities() {
+        const sourceId = Number(sForm.source_id.value);
+        const hint = document.getElementById('sf-entities');
+        if (!sourceId) return;
+        if (!entityCache[sourceId]) {
+            hint.textContent = WL.t('Reading the entities of the data source…');
+            try { entityCache[sourceId] = await WL.api('GET', `/api/sources/${sourceId}/entities`); }
+            catch (err) { hint.textContent = err.message; entityCache[sourceId] = null; return; }
+        }
+        const unit = WL.catalogue.metric[sForm.metric.value]?.unit;
+        const fits = { W: ['W', 'kW', 'MW'], kWh: ['kWh', 'Wh', 'MWh'], V: ['V', 'kV', 'mV'], A: ['A', 'mA'], '%': ['%'] }[unit] || [];
+        const list = (entityCache[sourceId] || []).filter(e => fits.includes((e.unit || '').trim()));
+        document.getElementById('dl-entities').innerHTML = list.map(e => `<option value="${WL.esc(e.entity_id)}">${WL.esc(e.name)} — ${WL.esc(e.state)} ${WL.esc(e.unit || '')}</option>`).join('');
+        hint.textContent = WL.t('{n} entities in {unit}', { n: list.length, unit: fits.join(', ') });
+    }
+    function fillConvention() {
+        const m = sForm.metric.value;
+        const key = m.startsWith('power') ? 'power' : m;
+        document.getElementById('sf-convention').textContent = WL.t(WL.catalogue.conventions[sensorDevice.kind]?.[key] || '');
+    }
+    function openSensor(device, sensor) {
+        sensorDevice = device; editingSensor = sensor;
+        sForm.reset();
+        sForm.source_id.innerHTML = sources.map(s => `<option value="${s.id}">${WL.esc(s.name)}</option>`).join('');
+        sForm.metric.innerHTML = WL.catalogue.kind[device.kind].metrics.map(m => `<option value="${m}">${WL.esc(WL.metricLabel(m))} (${WL.catalogue.metric[m].unit})</option>`).join('');
+        if (sensor) WL.fillForm(sForm, sensor);
+        document.getElementById('sf-title').textContent = WL.t('Sensor of {name}', { name: device.name });
+        document.getElementById('sf-delete').style.display = sensor ? '' : 'none';
+        fillConvention(); fillEntities();
+        WL.openModal('sensor-modal');
+    }
+    sForm.metric.addEventListener('change', () => { fillConvention(); fillEntities(); });
+    sForm.source_id.addEventListener('change', fillEntities);
+    sForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const body = WL.formData(sForm);
+        body.source_id = Number(body.source_id);
+        try {
+            editingSensor ? await WL.api('PUT', `/api/sensors/${editingSensor.id}`, body) : await WL.api('POST', `/api/devices/${sensorDevice.id}/sensors`, body);
+            WL.closeModal('sensor-modal'); load();
+        } catch (err) { WL.formError('sensor-modal', err); }
+    });
+    document.getElementById('sf-delete').addEventListener('click', async () => {
+        if (!editingSensor || !confirm(WL.t('Stop reading {entity}?', { entity: editingSensor.entity_id }))) return;
+        try { await WL.api('DELETE', `/api/sensors/${editingSensor.id}`); WL.closeModal('sensor-modal'); load(); } catch (err) { WL.formError('sensor-modal', err); }
+    });
+
+    document.getElementById('devices').addEventListener('click', (e) => {
+        const d = e.target.closest('[data-device]');
+        if (d) openDevice(devices.find(x => x.id === Number(d.dataset.device)));
+        const a = e.target.closest('[data-add-sensor]');
+        if (a) openSensor(devices.find(x => x.id === Number(a.dataset.addSensor)), null);
+        const s = e.target.closest('[data-sensor]');
+        if (s) { const dev = devices.find(x => x.id === Number(s.dataset.of)); openSensor(dev, dev.sensors.find(x => x.id === Number(s.dataset.sensor))); }
+    });
+
+    // ── Energy dashboard import, history ────────────────────────────────
+    const iForm = document.getElementById('import-form');
+    document.getElementById('import-btn').addEventListener('click', () => {
+        iForm.source_id.innerHTML = sources.filter(s => s.kind === 'homeassistant').map(s => `<option value="${s.id}">${WL.esc(s.name)}</option>`).join('');
+        WL.openModal('import-modal');
+    });
+    iForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = iForm.querySelector('button[type=submit]'); btn.disabled = true;
+        try {
+            const r = await WL.api('POST', `/api/houses/${HOUSE}/import-energy`, { source_id: Number(iForm.source_id.value), power_suggestions: iForm.power_suggestions.checked });
+            WL.closeModal('import-modal'); WL.toast(WL.t('{devices} device(s) and {sensors} sensor(s) added', r)); load();
+        } catch (err) { WL.formError('import-modal', err); } finally { btn.disabled = false; }
+    });
+    const bForm = document.getElementById('backfill-form');
+    document.getElementById('backfill-btn').addEventListener('click', () => WL.openModal('backfill-modal'));
+    bForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = bForm.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = WL.t('Reading…');
+        try {
+            const r = await WL.api('POST', `/api/houses/${HOUSE}/backfill`, { days: Number(bForm.days.value) });
+            WL.closeModal('backfill-modal');
+            WL.toast(WL.t('{n} quarter-hours imported', { n: WL.num(r.quarters) }) + (r.errors.length ? ` — ${r.errors.join('; ')}` : ''), !!r.errors.length);
+        } catch (err) { WL.formError('backfill-modal', err); } finally { btn.disabled = false; btn.textContent = `⏮ ${WL.t('Import')}`; }
+    });
+
+    // ── Tariffs ─────────────────────────────────────────────────────────
+    const tForm = document.getElementById('tariff-form');
+    let editingTariff = null;
+    const kindLabel = (k) => WL.t((WL.catalogue.tariff_kinds.find(x => x.code === k) || { label: k }).label);
+    function renderTariffs() {
+        const box = document.getElementById('tariffs');
+        const can = WL.canHouse('tariffs:edit', HOUSE);
+        if (!tariffs.length) { box.innerHTML = `<div class="empty-state"><h3>${WL.t('No tariff yet')}</h3><p>${WL.t('Without a tariff, the costs are not computed.')}</p></div>`; return; }
+        const price = (t, which) => t.kind === 'dynamic'
+            ? `${WL.t('market')} × ${WL.num(t[which + '_factor'], 3)} ${(t[which + '_price'] || 0) >= 0 ? '+' : '−'} ${WL.money(Math.abs(t[which + '_price'] || 0), 4)}`
+            : WL.money(t[which + '_price'], 4);
+        box.innerHTML = `<table><thead><tr><th>${WL.t('Name')}</th><th>${WL.t('Kind')}</th><th>${WL.t('Period')}</th><th class="num">${WL.t('Import')}</th><th class="num">${WL.t('Export')}</th><th class="num hide-sm">${WL.t('Fixed per month')}</th><th class="num hide-sm">${WL.t('Capacity')}</th><th></th></tr></thead><tbody>
+            ${[...tariffs].reverse().map(t => `<tr><td><strong>${WL.esc(t.name)}</strong>${t.kind === 'tou' ? `<br><span class="muted small">${t.periods.map(p => `${WL.esc(p.name)} ${p.start}–${p.end}: ${WL.money(p.import, 4)}`).join('<br>')}</span>` : ''}</td>
+                <td>${WL.esc(kindLabel(t.kind))}</td><td>${WL.date(t.valid_from)} → ${t.valid_to ? WL.date(t.valid_to) : '…'}</td>
+                <td class="num">${price(t, 'import')}</td><td class="num">${price(t, 'export')}</td>
+                <td class="num hide-sm">${WL.money(t.fixed_per_month)}</td><td class="num hide-sm">${t.capacity_price ? WL.money(t.capacity_price) + '/kW/' + WL.t('year') : '—'}</td>
+                <td>${can ? `<button class="btn btn-ghost btn-sm" data-tariff="${t.id}">✏ ${WL.t('Edit')}</button>` : ''}</td></tr>`).join('')}</tbody></table>`;
+    }
+    function periodRow(p = {}) {
+        const div = document.createElement('div');
+        div.className = 'sensor-row'; div.style.flexWrap = 'wrap';
+        const days = p.days || [0, 1, 2, 3, 4, 5, 6];
+        div.innerHTML = `<input type="text" data-p="name" placeholder="${WL.esc(WL.t('Name'))}" value="${WL.esc(p.name || '')}" style="width:110px">
+            <span>${DAYS().map((d, i) => `<label class="check small" style="display:inline-flex;margin-right:4px"><input type="checkbox" data-day="${i}" ${days.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</span>
+            <input type="time" data-p="start" value="${p.start || '07:00'}" style="width:100px"> → <input type="time" data-p="end" value="${p.end || '22:00'}" style="width:100px">
+            <input type="number" step="0.00001" data-p="import" placeholder="${WL.esc(WL.t('Import'))}" value="${p.import ?? ''}" style="width:100px">
+            <input type="number" step="0.00001" data-p="export" placeholder="${WL.esc(WL.t('Export'))}" value="${p.export ?? ''}" style="width:100px">
+            <button type="button" class="icon-btn" data-remove title="${WL.esc(WL.t('Delete'))}">✕</button>`;
+        div.querySelector('[data-remove]').addEventListener('click', () => div.remove());
+        document.getElementById('tf-periods').appendChild(div);
+    }
+    function showKind() {
+        const k = tForm.kind.value;
+        tForm.querySelectorAll('[data-kind]').forEach(f => { f.style.display = f.dataset.kind === k ? '' : 'none'; });
+        document.getElementById('tf-import-label').firstChild.textContent = k === 'dynamic' ? WL.t('Import adder') + ' ' : k === 'tou' ? WL.t('Import price outside the periods') + ' ' : WL.t('Import price') + ' ';
+        document.getElementById('tf-export-label').firstChild.textContent = k === 'dynamic' ? WL.t('Export adder') + ' ' : k === 'tou' ? WL.t('Export price outside the periods') + ' ' : WL.t('Export price') + ' ';
+    }
+    function openTariff(t) {
+        editingTariff = t;
+        tForm.reset();
+        tForm.kind.innerHTML = WL.catalogue.tariff_kinds.map(k => `<option value="${k.code}">${WL.esc(WL.t(k.label))}</option>`).join('');
+        document.getElementById('tf-periods').innerHTML = '';
+        if (t) { WL.fillForm(tForm, t); t.periods.forEach(periodRow); }
+        else { tForm.valid_from.value = WL.today(); tForm.import_factor.value = 1; tForm.export_factor.value = 1; }
+        document.getElementById('tf-title').textContent = t ? WL.t('Edit {name}', { name: t.name }) : WL.t('New tariff');
+        document.getElementById('tf-delete').style.display = t ? '' : 'none';
+        showKind();
+        WL.openModal('tariff-modal');
+    }
+    tForm.kind.addEventListener('change', () => { showKind(); if (tForm.kind.value === 'tou' && !document.querySelector('#tf-periods > div')) { periodRow({ name: WL.t('Day'), days: [0, 1, 2, 3, 4], start: '07:00', end: '22:00' }); } });
+    document.getElementById('tf-add-period').addEventListener('click', () => periodRow());
+    tForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const body = WL.formData(tForm);
+        delete body[''];
+        body.periods = tForm.kind.value !== 'tou' ? [] : [...document.querySelectorAll('#tf-periods > div')].map(row => {
+            const get = (k) => row.querySelector(`[data-p="${k}"]`).value;
+            const num = (k) => get(k) === '' ? null : Number(get(k));
+            return { name: get('name') || '—', days: [...row.querySelectorAll('[data-day]')].filter(c => c.checked).map(c => Number(c.dataset.day)), start: get('start'), end: get('end'), import: num('import'), export: num('export') };
+        });
+        Object.keys(body).filter(k => !['name', 'kind', 'valid_from', 'valid_to', 'import_price', 'export_price', 'import_factor', 'export_factor', 'periods', 'fixed_per_month', 'capacity_price', 'capacity_min_kw', 'notes'].includes(k)).forEach(k => delete body[k]);
+        if (body.import_factor == null) body.import_factor = 1;
+        if (body.export_factor == null) body.export_factor = 1;
+        try {
+            editingTariff ? await WL.api('PUT', `/api/tariffs/${editingTariff.id}`, body) : await WL.api('POST', `/api/houses/${HOUSE}/tariffs`, body);
+            WL.closeModal('tariff-modal'); load();
+        } catch (err) { WL.formError('tariff-modal', err); }
+    });
+    document.getElementById('tf-delete').addEventListener('click', async () => {
+        if (!editingTariff || !confirm(WL.t('Delete {name}?', { name: editingTariff.name }))) return;
+        try { await WL.api('DELETE', `/api/tariffs/${editingTariff.id}`); WL.closeModal('tariff-modal'); load(); } catch (err) { WL.formError('tariff-modal', err); }
+    });
+    document.getElementById('add-tariff').addEventListener('click', () => openTariff(null));
+    document.getElementById('tariffs').addEventListener('click', (e) => { const b = e.target.closest('[data-tariff]'); if (b) openTariff(tariffs.find(t => t.id === Number(b.dataset.tariff))); });
+
+    async function load() {
+        try {
+            await WL.loadCatalogue();
+            [house, devices, sources, tariffs] = await Promise.all([
+                WL.api('GET', `/api/houses/${HOUSE}`), WL.api('GET', `/api/houses/${HOUSE}/devices`), WL.api('GET', '/api/sources'), WL.api('GET', `/api/houses/${HOUSE}/tariffs`),
+            ]);
+            sources = sources.filter(s => s.group_id === house.group_id || s.group_id === null);
+            document.getElementById('title').textContent = WL.t('Setup of {name}', { name: house.name });
+            document.title = `${house.name} · Watt-lanes`;
+            const canEdit = WL.canHouse('house:edit', HOUSE), canSensors = WL.canHouse('sensors:edit', HOUSE);
+            document.getElementById('add-device').style.display = canEdit ? '' : 'none';
+            document.getElementById('import-btn').style.display = canEdit && canSensors && sources.some(s => s.kind === 'homeassistant') ? '' : 'none';
+            document.getElementById('backfill-btn').style.display = canSensors && devices.some(d => d.sensors.length) ? '' : 'none';
+            document.getElementById('add-tariff').style.display = WL.canHouse('tariffs:edit', HOUSE) ? '' : 'none';
+            renderDevices(); renderTariffs();
+        } catch (err) { WL.toast(err.message, true); }
+    }
+    if (location.hash === '#tariffs') showTab('tariffs');
+    load();
+})();
+</script>
+{% endblock %}

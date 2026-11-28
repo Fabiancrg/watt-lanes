@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}{{ t("Data sources") }} · Watt-lanes{% endblock %}
+{% block content %}
+<div class="content">
+    <div class="page-head">
+        <h2>{{ t("Data sources") }}</h2>
+        <button class="btn" id="add-source">＋ {{ t("Connect a Home Assistant") }}</button>
+    </div>
+    <p class="muted small" style="margin-bottom:12px">{{ t("Where the measurements are read. A data source belongs to a group: the houses of the group choose their sensors among its entities (one Home Assistant may watch several houses). It is read every {n} seconds; the access token is stored encrypted and never shown again.", n=poll_seconds) }}</p>
+    <div class="table-wrap" id="sources-table"><p class="muted">{{ t("Loading…") }}</p></div>
+</div>
+
+<div class="modal" id="source-modal">
+    <div class="modal-box" style="max-width:600px">
+        <h3><span id="sf-title">{{ t("Data source") }}</span><button class="icon-btn" data-close title="{{ t("Close") }}">✕</button></h3>
+        <div class="form-error"></div>
+        <form id="source-form" autocomplete="off">
+            <p class="muted small" style="margin-bottom:12px">{{ t("Create a long-lived access token in Home Assistant (your profile → Security, at the bottom). A user who is not an administrator is enough to read the sensors; the Energy dashboard import and the statistics need the same token.") }}</p>
+            <div class="form-grid">
+                <div class="field span-2"><label>{{ t("Name") }} *</label><input type="text" name="name" required maxlength="100" placeholder="Home Assistant" autofocus></div>
+                <div class="field span-2" data-group-field style="display:none"><label>{{ t("Group") }}</label><select name="group_id"></select></div>
+                <div id="sf-fields" class="span-all form-grid" style="padding:0"></div>
+                <div class="field span-all"><label class="check"><input type="checkbox" name="enabled" checked> {{ t("Read it (untick to pause)") }}</label></div>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-danger left" id="sf-delete">🗑 {{ t("Delete") }}</button>
+                <button type="button" class="btn btn-ghost" id="sf-test">🔌 {{ t("Test") }}</button>
+                <button type="button" class="btn btn-ghost" data-close>{{ t("Cancel") }}</button>
+                <button type="submit" class="btn">💾 {{ t("Test & save") }}</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+    const form = document.getElementById('source-form');
+    let sources = [], connectors = [], editing = null;
+
+    function render() {
+        const box = document.getElementById('sources-table');
+        if (!sources.length) { box.innerHTML = `<div class="empty-state"><h3>${WL.t('No data source yet')}</h3><p>${WL.t('Connect your Home Assistant to read the sensors of your houses.')}</p></div>`; return; }
+        box.innerHTML = `<table><thead><tr><th>${WL.t('Name')}</th><th>${WL.t('Address')}</th><th class="hide-sm">${WL.t('Group')}</th><th class="num">${WL.t('Sensors')}</th><th>${WL.t('Last read')}</th><th></th></tr></thead><tbody>
+            ${sources.map(s => `<tr><td><strong>${WL.esc(s.name)}</strong>${s.enabled ? '' : ` <span class="badge badge-warn">${WL.t('Paused')}</span>`}</td>
+                <td class="small">${WL.esc(s.config.url || '')}</td><td class="hide-sm">${WL.esc(s.group_name || WL.t('every group'))}</td><td class="num">${WL.num(s.sensors)}</td>
+                <td class="small">${s.last_error ? `<span class="badge badge-err" title="${WL.esc(s.last_error)}">⚠ ${WL.esc(s.last_error.slice(0, 80))}</span>` : s.last_poll_at ? `✓ ${WL.ago(s.last_poll_at)}` : '—'}</td>
+                <td><button class="btn btn-ghost btn-sm" data-edit="${s.id}">✏ ${WL.t('Edit')}</button></td></tr>`).join('')}</tbody></table>`;
+    }
+
+    function fields(kind) {
+        const c = connectors.find(x => x.kind === kind) || connectors[0];
+        document.getElementById('sf-fields').innerHTML = c.fields.map(f => `<div class="field span-all"><label>${WL.esc(WL.t(f.label))}${f.required ? ' *' : ''}</label>
+            <input type="${f.secret ? 'password' : 'text'}" data-config="${f.name}" autocomplete="off" ${f.secret && editing ? `placeholder="${WL.esc(WL.t('unchanged'))}"` : ''}></div>`).join('');
+        if (editing) for (const [k, v] of Object.entries(editing.config)) { const el = form.querySelector(`[data-config="${k}"]`); if (el) el.value = v; }
+    }
+    const body = () => {
+        const b = WL.formData(form);
+        b.kind = 'homeassistant';
+        b.group_id = form.group_id.disabled ? null : Number(form.group_id.value) || null;
+        b.config = Object.fromEntries([...form.querySelectorAll('[data-config]')].map(el => [el.dataset.config, el.value]));
+        Object.keys(b).filter(k => !['name', 'kind', 'group_id', 'enabled', 'config'].includes(k)).forEach(k => delete b[k]);
+        return b;
+    };
+    function open(s) {
+        editing = s;
+        form.reset();
+        if (s) WL.fillForm(form, s); else form.enabled.checked = true;
+        fields('homeassistant');
+        WL.groupField(form, 'sources:manage', s?.group_id);
+        document.getElementById('sf-title').textContent = s ? WL.t('Edit {name}', { name: s.name }) : WL.t('Connect a Home Assistant');
+        document.getElementById('sf-delete').style.display = s ? '' : 'none';
+        WL.openModal('source-modal');
+    }
+    document.getElementById('sf-test').addEventListener('click', async () => {
+        try {
+            const r = await WL.api('POST', '/api/sources/test', { kind: 'homeassistant', source_id: editing?.id || null, config: body().config });
+            WL.toast(WL.t('Connected to {name} (version {version})', { name: r.name, version: r.version || '?' }));
+        } catch (err) { WL.formError('source-modal', err); }
+    });
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
+        try {
+            const saved = editing ? await WL.api('PUT', `/api/sources/${editing.id}`, body()) : await WL.api('POST', '/api/sources', body());
+            WL.closeModal('source-modal'); WL.toast(WL.t('{name} saved', { name: saved.name })); load();
+        } catch (err) { WL.formError('source-modal', err); } finally { btn.disabled = false; }
+    });
+    document.getElementById('sf-delete').addEventListener('click', async () => {
+        if (!editing || !confirm(WL.t('Delete {name}? Its sensors are no longer read (the measurements stay).', { name: editing.name }))) return;
+        try { await WL.api('DELETE', `/api/sources/${editing.id}`); WL.closeModal('source-modal'); load(); } catch (err) { WL.formError('source-modal', err); }
+    });
+    document.getElementById('add-source').addEventListener('click', () => open(null));
+    document.getElementById('sources-table').addEventListener('click', (e) => { const b = e.target.closest('[data-edit]'); if (b) open(sources.find(s => s.id === Number(b.dataset.edit))); });
+
+    async function load() {
+        try { [sources, connectors] = await Promise.all([WL.api('GET', '/api/sources'), WL.api('GET', '/api/connectors'), WL.loadGroups()]); render(); }
+        catch (err) { WL.toast(err.message, true); }
+    }
+    load();
+})();
+</script>
+{% endblock %}

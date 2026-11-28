@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}{{ t("Groups") }} · Watt-lanes{% endblock %}
+{% block content %}
+<div class="content">
+    <div class="page-head">
+        <h2>{{ t("Groups") }}</h2>
+        <button class="btn" id="add-group">＋ {{ t("Add a group") }}</button>
+    </div>
+    <p class="muted small" style="margin-bottom:12px">{{ t("A group is who shares houses: a family, an installer and their customers, a company. Each group sees and manages <b>its own</b> houses, data sources and members, and nothing of the others. Its <b>managers</b> add its houses, data sources and members, up to the <b>number of members</b> you allow here. Name a manager on the <a href=\"/users\">Users</a> page (tick <i>Group manager</i>). Administrators see and manage every group.") }}</p>
+    <div class="table-wrap" id="groups-table"><p class="muted">{{ t("Loading…") }}</p></div>
+</div>
+
+<div class="modal" id="group-modal">
+    <div class="modal-box" style="max-width:520px">
+        <h3><span id="gf-title">{{ t("Group") }}</span><button class="icon-btn" data-close title="{{ t("Close") }}">✕</button></h3>
+        <div class="form-error"></div>
+        <form id="group-form" autocomplete="off">
+            <div class="form-grid">
+                <div class="field span-2"><label>{{ t("Name") }} *</label><input type="text" name="name" required maxlength="100" placeholder="{{ t("e.g. Dupont family") }}" autofocus></div>
+                <div class="field"><label>{{ t("Members allowed") }} *</label><input type="number" name="max_members" required min="1" max="1000" step="1" inputmode="numeric"><div class="hint">{{ t("Active users in the group") }}</div></div>
+                <div class="field span-all"><label>{{ t("Notes") }}</label><textarea name="notes" rows="2"></textarea></div>
+            </div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-danger left" id="gf-delete">🗑 {{ t("Delete") }}</button>
+                <button type="button" class="btn btn-ghost" data-close>{{ t("Cancel") }}</button>
+                <button type="submit" class="btn">💾 {{ t("Save") }}</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+    const form = document.getElementById('group-form');
+    let groups = [], editing = null;
+
+    function open(g) {
+        editing = g;
+        form.reset();
+        document.getElementById('gf-title').textContent = g ? WL.t('Edit {name}', { name: g.name }) : WL.t('New group');
+        document.getElementById('gf-delete').style.display = g ? '' : 'none';
+        WL.fillForm(form, g || { max_members: 5 });
+        WL.openModal('group-modal');
+    }
+    function render() {
+        document.getElementById('groups-table').innerHTML = `<table><thead><tr><th>${WL.t('Group')}</th><th>${WL.t('Managers')}</th><th class="num">${WL.t('Members')}</th><th class="num">${WL.t('Houses')}</th><th class="num">${WL.t('Data sources')}</th><th></th></tr></thead><tbody>
+            ${groups.map(g => `<tr>
+                <td><strong>👥 ${WL.esc(g.name)}</strong>${g.id === WL.me.group_id ? ` <span class="muted small">${WL.t('(yours)')}</span>` : ''}${g.notes ? `<br><span class="muted small">${WL.esc(g.notes)}</span>` : ''}</td>
+                <td>${g.managers.map(WL.esc).join('<br>') || `<span class="badge badge-warn" title="${WL.esc(WL.t('Name one on the Users page'))}">${WL.t('no manager')}</span>`}</td>
+                <td class="num">${WL.num(g.members)} / ${WL.num(g.max_members)}${g.members >= g.max_members ? ` <span class="badge badge-warn" title="${WL.esc(WL.t('No place left for a new member'))}">${WL.t('full')}</span>` : ''}</td>
+                <td class="num">${WL.num(g.houses)}</td><td class="num">${WL.num(g.sources)}</td>
+                <td><button class="btn btn-ghost btn-sm" data-edit="${g.id}">✏ ${WL.t('Edit')}</button></td></tr>`).join('')}</tbody></table>`;
+    }
+    async function load() {
+        try { groups = await WL.loadGroups(); render(); } catch (err) { WL.toast(err.message, true); }
+    }
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+            const saved = editing ? await WL.api('PUT', `/api/groups/${editing.id}`, WL.formData(form)) : await WL.api('POST', '/api/groups', WL.formData(form));
+            WL.toast(`${saved.name} saved`);
+            WL.closeModal('group-modal');
+            load();
+        } catch (err) { WL.formError('group-modal', err); }
+    });
+    document.getElementById('gf-delete').addEventListener('click', async () => {
+        if (!editing || !confirm(WL.t('Delete the group {name}?', { name: editing.name }))) return;
+        try { await WL.api('DELETE', `/api/groups/${editing.id}`); WL.toast(WL.t('Group deleted')); WL.closeModal('group-modal'); load(); }
+        catch (err) { WL.formError('group-modal', err); }
+    });
+    document.getElementById('add-group').addEventListener('click', () => open(null));
+    document.getElementById('groups-table').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-edit]');
+        if (b) open(groups.find(g => g.id === Number(b.dataset.edit)));
+    });
+    load();
+})();
+</script>
+{% endblock %}

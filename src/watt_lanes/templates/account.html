@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}{{ t("My account") }} · Watt-lanes{% endblock %}
+{% block content %}
+<div class="content">
+    <div class="page-head"><h2>{{ t("My account") }}</h2><button class="btn btn-ghost" id="acc-pw">🔑 {{ t("Change password") if me.has_password else t("Set a password") }}</button></div>
+    <dl class="kv" style="max-width:520px;font-size:var(--font-base)">
+        <dt>{{ t("Username") }}</dt><dd>{{ me.username }}</dd>
+        <dt>{{ t("Global role") }}</dt><dd>{{ me.role_name or '—' }}</dd>
+        <dt>{{ t("Sign-in") }}</dt><dd>{{ t("Single sign-on") if me.sso else '' }}{{ ' + ' if me.sso and me.has_password }}{{ t("Password") if me.has_password }}</dd>
+        {% if me.group_name %}<dt>{{ t("Group") }}</dt><dd>👥 {{ me.group_name }}{% if me.manages_group %} ({{ t("manager") }}){% endif %}</dd>{% endif %}
+        <dt><label for="acc-lang">{{ t("Language") }}</label></dt>
+        <dd><select id="acc-lang" style="max-width:260px">
+            <option value="">{{ t("Automatic (the language of my browser)") }}</option>
+            {% for code, name in languages.items() %}<option value="{{ code }}" {{ 'selected' if me.language == code }}>{{ name }}</option>{% endfor %}
+        </select><div class="hint">{{ t("Language of the interface and of the e-mails you receive. The translation is in progress: pages not translated yet stay in English.") }}</div></dd>
+    </dl>
+    <div id="acc-perms" class="small" style="margin-top:12px"></div>
+</div>
+
+<div class="content">
+    <div class="page-head"><h2>{{ t("Where I'm signed in") }}</h2><button class="btn btn-ghost btn-sm" id="acc-others">↪ {{ t("Sign out all other sessions") }}</button></div>
+    <div class="table-wrap" id="acc-sessions"><p class="muted">{{ t("Loading…") }}</p></div>
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+    let catalogue = { global: [], house: [] };
+    const when = (iso) => iso ? new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z').toLocaleString(WL.locale, { dateStyle: 'medium', timeStyle: 'short' }) : '—';
+    const label = (name) => name === '*' ? WL.t('Everything') : WL.t([...catalogue.global, ...catalogue.house].find(p => p.name === name)?.label || name);
+    const device = (ua) => !ua ? '—' : `${/Mobile|Android|iPhone/.test(ua) ? '📱' : '💻'} ${(ua.match(/(Firefox|Edg|Chrome|Safari)\/[\d.]+/) || [ua.slice(0, 40)])[0].replace('Edg', 'Edge')}`;
+
+    async function sessions() {
+        try {
+            const rows = await WL.api('GET', '/api/auth/sessions');
+            document.getElementById('acc-sessions').innerHTML = `<table><thead><tr><th>${WL.t('Browser')}</th><th>${WL.t('Signed in')}</th><th>${WL.t('Last activity')}</th><th class="hide-sm">IP</th><th>${WL.t('With')}</th><th></th></tr></thead><tbody>
+                ${rows.map(s => `<tr><td>${WL.esc(device(s.user_agent))}${s.current ? ` <span class="badge badge-ok">${WL.t('this browser')}</span>` : ''}</td><td>${when(s.created_at)}</td><td>${when(s.last_seen_at)}</td>
+                    <td class="hide-sm">${WL.esc(s.ip || '')}</td><td>${s.method === 'sso' ? '🔐 SSO' : WL.t('password')}</td>
+                    <td>${s.current ? '' : `<button class="btn btn-ghost btn-sm" data-revoke="${s.id}">${WL.t('Sign out')}</button>`}</td></tr>`).join('')}</tbody></table>`;
+        } catch (err) { WL.toast(err.message, true); }
+    }
+    function perms() {
+        const me = WL.me;
+        const mine = new Set([...me.permissions, ...me.all_houses, ...Object.values(me.house_permissions).flat()]);
+        document.getElementById('acc-perms').innerHTML = `<b>${WL.t('What I can do:')}</b> ${[...mine].map(label).join(' · ') || WL.t('nothing yet')}`
+            + (Object.keys(me.house_permissions).length ? `<br><b>${WL.t('Per house:')}</b> ${Object.entries(me.house_permissions).map(([c, p]) => `${WL.esc((WL.houses || []).find(x => x.id === Number(c))?.name || '#' + c)}: ${p.map(label).join(', ')}`).join(' — ')}` : '')
+            + (me.all_houses.length ? `<br><b>${WL.t('On every house:')}</b> ${me.all_houses.map(label).join(', ')}` : '');
+    }
+    document.getElementById('acc-sessions').addEventListener('click', async (e) => {
+        const b = e.target.closest('[data-revoke]');
+        if (!b) return;
+        try { await WL.api('DELETE', `/api/auth/sessions/${b.dataset.revoke}`); sessions(); } catch (err) { WL.toast(err.message, true); }
+    });
+    document.getElementById('acc-others').addEventListener('click', async () => {
+        try { await WL.api('POST', '/api/auth/sessions/revoke-others'); WL.toast(WL.t('Other sessions signed out')); sessions(); } catch (err) { WL.toast(err.message, true); }
+    });
+    document.getElementById('acc-lang').addEventListener('change', (e) => WL.setLanguage(e.target.value));
+    document.getElementById('acc-pw').addEventListener('click', () => document.getElementById('pw-btn').click());
+    (async () => {
+        await WL.loadHouses().catch(() => {});
+        catalogue = await WL.api('GET', '/api/roles/permissions');
+        perms(); sessions();
+    })();
+})();
+</script>
+{% endblock %}

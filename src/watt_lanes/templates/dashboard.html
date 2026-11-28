@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}{{ t("Dashboard") }} · Watt-lanes{% endblock %}
+{% block content %}
+<div class="content">
+    <div class="page-head">
+        <h2>{{ t("Dashboard") }}</h2>
+        {% if 'houses:manage' in can or me.manages_group %}<a class="btn" href="/houses?new">＋ {{ t("Add a house") }}</a>{% endif %}
+    </div>
+    <div class="cards" id="cards"><p class="muted">{{ t("Loading…") }}</p></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+    const POLL = {{ poll_seconds }} * 1000;
+    let houses = [];
+    const today = {};
+
+    async function loadToday(h) {
+        try { today[h.id] = (await WL.api('GET', `/api/houses/${h.id}/energy?start=${WL.today()}T00:00&step=1d`)).totals; } catch (err) { today[h.id] = null; }
+    }
+
+    async function card(h) {
+        let live = null;
+        try { live = await WL.api('GET', `/api/houses/${h.id}/live`); } catch (err) { /* shown as no measurement */ }
+        const b = live?.balance || {};
+        const t = today[h.id] || {};
+        const soc = (live?.devices || []).filter(d => d.kind === 'battery' && d.soc != null);
+        const grid = b.grid;
+        const phases = (live?.phases || []).filter(p => p.grid != null);
+        return `<div class="card">
+            <h3><span>${WL.houseDot(h.id)}<a href="/houses/${h.id}">${WL.esc(h.name)}</a></span><span class="muted small">${live?.at ? WL.ago(live.at) : WL.t('No recent measurement')}</span></h3>
+            <div class="sub">${WL.esc(h.group_name || '')}${h.address ? ' · ' + WL.esc(h.address) : ''}</div>
+            <dl class="kv">
+                <dt>${grid == null ? WL.t('Grid') : grid >= 0 ? '⬇ ' + WL.t('From the grid') : '⬆ ' + WL.t('To the grid')}</dt><dd>${WL.watt(grid == null ? null : Math.abs(grid))}</dd>
+                ${phases.length > 1 ? `<dt>${WL.t('Per phase')}</dt><dd>${phases.map(p => `${p.phase} ${WL.watt(p.grid)}`).join(' · ')}</dd>` : ''}
+                <dt>☀ ${WL.t('Production')}</dt><dd>${WL.watt(b.production)}</dd>
+                ${soc.length ? `<dt>🔋 ${WL.t('Battery')}</dt><dd>${WL.watt(b.battery, true)} · ${WL.num(soc.reduce((a, d) => a + d.soc, 0) / soc.length)} %</dd>` : ''}
+                ${b.chargers ? `<dt>🚗 ${WL.t('EV charging')}</dt><dd>${WL.watt(b.chargers)}</dd>` : ''}
+                <dt>🏠 ${WL.t('House load')}</dt><dd>${WL.watt(b.load)}</dd>
+            </dl>
+            <div class="sub" style="margin-top:12px">${WL.t('Today')}</div>
+            <dl class="kv">
+                <dt>${WL.t('Imported')} / ${WL.t('Exported')}</dt><dd>${WL.wh(t.import)} / ${WL.wh(t.export)}</dd>
+                <dt>${WL.t('Produced')}</dt><dd>${WL.wh(t.production)}</dd>
+                <dt>${WL.t('Cost of the energy')}</dt><dd>${t.cost_import != null ? WL.money(t.cost_import - t.cost_export) : '—'}${t.cost_unknown ? ' ⚠' : ''}</dd>
+            </dl>
+        </div>`;
+    }
+
+    async function render() {
+        const box = document.getElementById('cards');
+        const active = houses.filter(h => h.active);
+        if (!active.length) {
+            box.innerHTML = WL.canAdd('houses:manage') ? `<div class="empty-state"><h3>${WL.t('No house yet')}</h3><p>${WL.t('Add your first house with ＋ Add a house.')}</p></div>`
+                : `<div class="empty-state"><h3>${WL.t('No house for you yet')}</h3><p>${WL.t('Ask an administrator to give you access to your house(s).')}</p></div>`;
+            return;
+        }
+        box.innerHTML = (await Promise.all(active.map(card))).join('');
+    }
+
+    async function load() {
+        try { houses = await WL.loadHouses(); } catch (err) { WL.toast(err.message, true); return; }
+        await Promise.all(houses.filter(h => h.active).map(loadToday));
+        render();
+    }
+    load();
+    setInterval(() => { if (!document.hidden) render(); }, Math.max(POLL, 10000));
+    setInterval(() => { if (!document.hidden) Promise.all(houses.filter(h => h.active).map(loadToday)); }, 300000);
+})();
+</script>
+{% endblock %}

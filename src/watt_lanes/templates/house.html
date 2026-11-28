@@ -1,0 +1,250 @@
+{% extends "base.html" %}
+{% block title %}{{ t("House") }} · Watt-lanes{% endblock %}
+{% block head %}<script src="/static/js/vendor/chart.umd.min.js?v={{ asset_version }}"></script>{% endblock %}
+{% block content %}
+<div class="content">
+    <div class="page-head">
+        <h2 id="title">{{ t("House") }}</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <span class="muted small" id="live-at"></span>
+            <a class="btn btn-ghost" href="/houses/{{ house_id }}/setup">🔧 {{ t("Setup") }}</a>
+        </div>
+    </div>
+
+    <div class="tiles tiles-6" id="tiles" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))"></div>
+    <div class="phases" id="phases"></div>
+    <div class="section"><h3>{{ t("Devices now") }}</h3><div class="devices-live" id="devices-live"></div></div>
+
+    <div class="section">
+        <h3>{{ t("Power") }}</h3>
+        <div class="toolbar">
+            <div class="seg" id="p-span"><button data-v="1" class="on">{{ t("Day") }}</button><button data-v="7">{{ t("Week") }}</button></div>
+            <div class="seg" id="p-mode"><button data-v="total" class="on">{{ t("Total") }}</button><button data-v="phases">{{ t("Per phase") }}</button><button data-v="devices">{{ t("Per device") }}</button></div>
+            <span class="grow"></span>
+            <button class="btn btn-ghost btn-sm" id="p-prev">◀</button>
+            <input type="date" id="p-date">
+            <button class="btn btn-ghost btn-sm" id="p-next">▶</button>
+            <button class="btn btn-ghost btn-sm" id="p-today">{{ t("Today") }}</button>
+        </div>
+        <div class="chart-box"><canvas id="power-chart"></canvas></div>
+        <p class="muted small" id="p-note"></p>
+    </div>
+
+    <div class="section">
+        <h3>{{ t("Energy and costs") }}</h3>
+        <div class="toolbar">
+            <div class="seg" id="e-span"><button data-v="day" class="on">{{ t("Day") }}</button><button data-v="month">{{ t("Month") }}</button><button data-v="year">{{ t("Year") }}</button></div>
+            <span class="grow"></span>
+            <button class="btn btn-ghost btn-sm" id="e-prev">◀</button>
+            <strong id="e-label"></strong>
+            <button class="btn btn-ghost btn-sm" id="e-next">▶</button>
+        </div>
+        <div class="tiles tiles-6" id="e-tiles"></div>
+        <div class="chart-box"><canvas id="energy-chart"></canvas></div>
+        <div class="cards" style="margin-top:16px">
+            <div class="card"><h3>{{ t("Costs") }}</h3><dl class="kv" id="e-costs"></dl></div>
+            <div class="card"><h3>{{ t("Per device") }}</h3><div id="e-devices"></div></div>
+            <div class="card" id="e-phases-card" style="display:none"><h3>{{ t("Grid per phase") }}</h3><div id="e-phases"></div></div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+    const HOUSE = {{ house_id }};
+    const POLL = {{ poll_seconds }} * 1000;
+    let house = null;
+    const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+    const C = (k) => WL.flowColor(k);
+
+    // ── Live ────────────────────────────────────────────────────────────
+    const tile = (label, value, cls = '', color = null, small = '') => `<div class="tile"><div class="label">${label}</div><div class="value ${cls}">${value}${small ? ` <small>${small}</small>` : ''}</div>${color ? `<div class="bar" style="background:${color}"></div>` : ''}</div>`;
+    async function loadLive() {
+        let live;
+        try { live = await WL.api('GET', `/api/houses/${HOUSE}/live`); } catch (err) { return; }
+        const b = live.balance;
+        const batteries = live.devices.filter(d => d.kind === 'battery');
+        const soc = batteries.filter(d => d.soc != null);
+        const grid = b.grid;
+        document.getElementById('tiles').innerHTML = [
+            tile(grid == null ? WL.t('Grid') : grid >= 0 ? WL.t('From the grid') : WL.t('To the grid'), WL.watt(grid == null ? null : Math.abs(grid)), grid == null ? '' : grid >= 0 ? 'in' : 'out', C(grid != null && grid < 0 ? 'export' : 'import')),
+            tile(WL.t('Production'), WL.watt(b.production), '', C('production')),
+            batteries.length ? tile(WL.t('Battery'), WL.watt(b.battery, true), '', C('battery'), soc.length ? `🔋 ${WL.num(soc.reduce((a, d) => a + d.soc, 0) / soc.length)} %` : '') : '',
+            live.devices.some(d => d.kind === 'ev_charger') ? tile(WL.t('EV charging'), WL.watt(b.chargers), '', C('chargers')) : '',
+            tile(WL.t('House load'), WL.watt(b.load), '', C('load')),
+            tile(WL.t('Not measured'), WL.watt(b.other), '', C('other'), b.load ? WL.pct(Math.max(b.other, 0) / b.load) : ''),
+        ].join('');
+        document.getElementById('phases').innerHTML = house.phases.length < 2 && !live.phases[0]?.voltage ? '' : live.phases.map(p => {
+            const used = p.grid == null ? null : Math.abs(p.grid);
+            const ratio = used != null && p.limit_w ? used / p.limit_w : null;
+            return `<div class="phase"><h4><span>${p.phase}</span><span class="${p.grid == null ? '' : p.grid >= 0 ? 'in' : 'out'}">${p.grid == null ? '—' : (p.grid >= 0 ? '⬇ ' : '⬆ ') + WL.watt(Math.abs(p.grid))}</span></h4>
+                ${ratio != null ? `<div class="meter"><div class="label"><span>${WL.t('Of the breaker')}</span><span>${WL.pct(ratio)}</span></div><div class="track"><div class="fill ${ratio > 1 ? 'over' : ratio > 0.8 ? 'warn' : ''}" style="width:${Math.min(ratio, 1) * 100}%"></div></div></div>` : ''}
+                <dl class="kv"><dt>${WL.t('Load')}</dt><dd>${WL.watt(p.load)}</dd><dt>${WL.t('Production')}</dt><dd>${WL.watt(p.production)}</dd>
+                ${p.voltage != null ? `<dt>${WL.t('Voltage')}</dt><dd>${WL.num(p.voltage, 1)} V</dd>` : ''}${p.current != null ? `<dt>${WL.t('Current')}</dt><dd>${WL.num(p.current, 1)} A${p.limit_a ? ` / ${WL.num(p.limit_a)} A` : ''}</dd>` : ''}</dl></div>`;
+        }).join('');
+        document.getElementById('devices-live').innerHTML = live.devices.filter(d => d.kind !== 'grid').map(d => `<div class="device-live ${!d.power && d.soc == null ? 'idle' : ''}">
+            <div class="name"><span>${WL.kindIcon(d.kind)} ${WL.esc(d.name)}</span><span class="muted">${d.phase === '3P' ? '3~' : d.phase}</span></div>
+            <div class="power">${d.measured ? WL.watt(d.power, d.kind === 'battery' || d.kind === 'ev_charger') : `<span class="muted small">${WL.t('Not measured')}</span>`}</div>
+            ${d.soc != null ? `<div class="meter"><div class="label"><span>${WL.t('Battery level')}</span><span>${WL.num(d.soc)} %</span></div><div class="track"><div class="fill" style="width:${Math.max(0, Math.min(100, d.soc))}%"></div></div></div>` : ''}
+        </div>`).join('') || `<p class="muted">${WL.t('No device besides the grid connection yet: add them in the setup.')}</p>`;
+        document.getElementById('live-at').textContent = live.at ? WL.t('Live · {when}', { when: WL.ago(live.at) }) : WL.t('No recent measurement');
+    }
+
+    // ── Charts ──────────────────────────────────────────────────────────
+    const charts = {};
+    function draw(id, config) {
+        charts[id]?.destroy();
+        const grid = css('--border-color'), text = css('--text-secondary');
+        config.options = Object.assign({ responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false } }, config.options || {});
+        for (const axis of Object.values(config.options.scales || {})) { axis.grid = { color: grid, ...(axis.grid || {}) }; axis.ticks = { color: text, ...(axis.ticks || {}) }; }
+        config.options.plugins = Object.assign({ legend: { labels: { color: text, boxWidth: 12 } } }, config.options.plugins || {});
+        charts[id] = new Chart(document.getElementById(id), config);
+    }
+    const localISO = (d) => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return localISO(d); };
+
+    // Power
+    const p = { day: WL.today(), span: 1, mode: 'total' };
+    const line = (label, data, color, extra = {}) => ({ label, data, borderColor: color, backgroundColor: color + '33', pointRadius: 0, borderWidth: 1.5, tension: 0.2, spanGaps: false, ...extra });
+    async function loadPower() {
+        const start = addDays(p.day, 1 - p.span);
+        const end = addDays(p.day, 1);
+        document.getElementById('p-date').value = p.day;
+        let r;
+        try { r = await WL.api('GET', `/api/houses/${HOUSE}/power?start=${start}T00:00&end=${end}T00:00`); } catch (err) { WL.toast(err.message, true); return; }
+        const fmt = (iso) => { const d = new Date(iso); return p.span > 1 ? d.toLocaleString(WL.locale, { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : d.toLocaleTimeString(WL.locale, { hour: '2-digit', minute: '2-digit' }); };
+        const labels = r.ts.map(fmt);
+        const s = r.series;
+        let datasets = [];
+        if (p.mode === 'total') {
+            datasets = [
+                line(WL.t('House load'), s.load, C('load'), { borderWidth: 2 }),
+                line(WL.t('Production'), s.production, C('production'), { fill: 'origin' }),
+                line(WL.t('Grid (import +, export −)'), s.grid, C('import')),
+            ];
+            if (s.battery.some(v => v)) datasets.push(line(WL.t('Battery (charge +)'), s.battery, C('battery')));
+            if (s.chargers.some(v => v)) datasets.push(line(WL.t('EV charging'), s.chargers, C('chargers')));
+        } else if (p.mode === 'phases') {
+            datasets = r.phases.map(ph => line(`${WL.t('Grid')} ${ph}`, s[`grid_${ph.toLowerCase()}`], C(ph), { borderWidth: 1.8 }));
+            if (r.limit_w) {
+                datasets.push(line(WL.t('Breaker limit'), r.ts.map(() => r.limit_w), C('limit'), { borderDash: [6, 4], borderWidth: 1 }));
+                datasets.push(line('', r.ts.map(() => -r.limit_w), C('limit'), { borderDash: [6, 4], borderWidth: 1 }));
+            }
+        } else {
+            datasets = r.devices.filter(d => d.kind !== 'grid' && d.power.some(v => v != null)).map((d, i) => line(`${WL.kindIcon(d.kind)} ${d.name}`, d.power, WL.seriesColor(i)));
+        }
+        draw('power-chart', {
+            type: 'line', data: { labels, datasets },
+            options: {
+                scales: { x: { ticks: { maxTicksLimit: 12, autoSkip: true, maxRotation: 0 } }, y: { ticks: { callback: (v) => WL.watt(v) } } },
+                plugins: { legend: { labels: { filter: (item) => !!item.text } }, tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${WL.watt(ctx.parsed.y)}` } } },
+            },
+        });
+        const v = r.grid_values || {};
+        const volts = r.phases.map(ph => v[`voltage_${ph.toLowerCase()}`]).filter(Boolean);
+        document.getElementById('p-note').textContent = `${WL.t('One point every {step}', { step: { '1m': WL.t('minute'), '15m': WL.t('quarter of an hour'), '1h': WL.t('hour') }[r.step] })}` +
+            (volts.length ? ` · ${WL.t('Voltage')}: ${volts.map(series => { const xs = series.filter(x => x != null); return xs.length ? `${WL.num(Math.min(...xs), 0)}–${WL.num(Math.max(...xs), 0)} V` : '—'; }).join(' / ')}` : '');
+    }
+    const seg = (id, apply) => document.getElementById(id).addEventListener('click', (e) => {
+        const b = e.target.closest('button'); if (!b) return;
+        document.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle('on', x === b));
+        apply(b.dataset.v);
+    });
+    seg('p-span', (v) => { p.span = Number(v); loadPower(); });
+    seg('p-mode', (v) => { p.mode = v; loadPower(); });
+    document.getElementById('p-prev').addEventListener('click', () => { p.day = addDays(p.day, -p.span); loadPower(); });
+    document.getElementById('p-next').addEventListener('click', () => { p.day = addDays(p.day, p.span); loadPower(); });
+    document.getElementById('p-today').addEventListener('click', () => { p.day = WL.today(); loadPower(); });
+    document.getElementById('p-date').addEventListener('change', (e) => { if (e.target.value) { p.day = e.target.value; loadPower(); } });
+
+    // Energy
+    const e = { span: 'day', anchor: WL.today() };
+    function energyPeriod() {
+        const [y, m] = e.anchor.split('-').map(Number);
+        if (e.span === 'day') return { start: e.anchor, end: addDays(e.anchor, 1), step: '1h', label: WL.date(e.anchor) };
+        if (e.span === 'month') {
+            const start = `${y}-${String(m).padStart(2, '0')}-01`, next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
+            return { start, end: next, step: '1d', label: new Date(start + 'T12:00:00').toLocaleDateString(WL.locale, { year: 'numeric', month: 'long' }) };
+        }
+        return { start: `${y}-01-01`, end: `${y + 1}-01-01`, step: '1M', label: String(y) };
+    }
+    function shift(n) {
+        const [y, m, d] = e.anchor.split('-').map(Number);
+        if (e.span === 'day') e.anchor = addDays(e.anchor, n);
+        else if (e.span === 'month') { const dt = new Date(y, m - 1 + n, 1); e.anchor = localISO(new Date(dt.getFullYear(), dt.getMonth(), 15)); }
+        else e.anchor = `${y + n}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        loadEnergy();
+    }
+    async function loadEnergy() {
+        const per = energyPeriod();
+        document.getElementById('e-label').textContent = per.label;
+        let r;
+        try { r = await WL.api('GET', `/api/houses/${HOUSE}/energy?start=${per.start}T00:00&end=${per.end}T00:00&step=${per.step}`); } catch (err) { WL.toast(err.message, true); return; }
+        const f = r.flows, t = r.totals;
+        const fmt = (iso) => { const d = new Date(iso); return per.step === '1h' ? d.toLocaleTimeString(WL.locale, { hour: '2-digit' }) : per.step === '1d' ? String(d.getDate()) : d.toLocaleDateString(WL.locale, { month: 'short' }); };
+        const kwh = (xs) => xs.map(v => v == null ? null : v / 1000);
+        const neg = (xs) => xs.map(v => v == null ? null : -v / 1000);
+        const bar = (label, data, color) => ({ type: 'bar', label, data, backgroundColor: color, stack: 'e', borderWidth: 0 });
+        const datasets = [
+            bar(WL.t('From the grid'), kwh(f.import), C('import')),
+            bar(WL.t('From production'), kwh(f.self_consumption), C('production')),
+        ];
+        if (f.battery_out.some(v => v)) datasets.push(bar(WL.t('From the battery'), kwh(f.battery_out), C('battery')));
+        datasets.push(bar(WL.t('To the grid'), neg(f.export), C('export')));
+        if (f.battery_in.some(v => v)) datasets.push(bar(WL.t('To the battery'), neg(f.battery_in), C('battery') + '99'));
+        const costs = r.costs.import.map((c, i) => c == null || (!f.import[i] && !f.export[i]) ? null : c - (r.costs.export[i] || 0));  // no energy: no point
+        if (r.costs.import.some(c => c)) datasets.push({ type: 'line', label: WL.t('Cost'), data: costs, borderColor: C('price'), pointRadius: 2, borderWidth: 1.5, yAxisID: 'cost' });
+        draw('energy-chart', {
+            type: 'bar', data: { labels: r.ts.map(fmt), datasets },
+            options: {
+                scales: { x: { stacked: true }, y: { stacked: true, ticks: { callback: (v) => `${WL.num(v, Math.abs(v) < 10 ? 1 : 0)} kWh` } },
+                          cost: { position: 'right', grid: { drawOnChartArea: false }, ticks: { callback: (v) => WL.money(v) }, display: datasets.some(d => d.yAxisID === 'cost') } },
+                plugins: { tooltip: { callbacks: { label: (ctx) => ctx.dataset.yAxisID === 'cost' ? `${ctx.dataset.label}: ${WL.money(ctx.parsed.y)}` : `${ctx.dataset.label}: ${WL.num(Math.abs(ctx.parsed.y), 2)} kWh` } } },
+            },
+        });
+        const peak = Object.values(r.months).reduce((a, m) => (!a || m.peak_kw > a.peak_kw ? m : a), null);
+        document.getElementById('e-tiles').innerHTML = [
+            tile(WL.t('Imported'), WL.wh(t.import), 'in', C('import')),
+            tile(WL.t('Exported'), WL.wh(t.export), 'out', C('export')),
+            tile(WL.t('Produced'), WL.wh(t.production), '', C('production')),
+            tile(WL.t('Consumed'), WL.wh(t.load), '', C('load')),
+            tile(WL.t('Self-sufficiency'), WL.pct(t.self_sufficiency), '', null, t.self_consumption_rate != null ? WL.t('{pct} of the production used', { pct: WL.pct(t.self_consumption_rate) }) : ''),
+            tile(WL.t('Highest quarter-hour'), peak ? `${WL.num(peak.peak_kw, 2)} kW` : '—', '', null, peak ? WL.dateTime(peak.peak_at) : ''),
+        ].join('');
+        const fixed = Object.values(r.months).reduce((a, m) => a + m.fixed, 0), capacity = Object.values(r.months).reduce((a, m) => a + m.capacity, 0);
+        const net = t.cost_import - t.cost_export + fixed + capacity;
+        document.getElementById('e-costs').innerHTML = `<dt>${WL.t('Energy imported')}</dt><dd>${WL.money(t.cost_import)}</dd><dt>${WL.t('Energy exported')}</dt><dd>− ${WL.money(t.cost_export)}</dd>
+            <dt>${WL.t('Fixed costs')}</dt><dd>${WL.money(fixed)}</dd><dt>${WL.t('Capacity')}</dt><dd>${WL.money(capacity)}</dd><dt><strong>${WL.t('Total')}</strong></dt><dd><strong>${WL.money(net)}</strong></dd>
+            ${t.cost_unknown ? `<dt></dt><dd><span class="badge badge-warn" title="${WL.esc(WL.t('No tariff, or no market price, for some quarters'))}">⚠ ${WL.t('incomplete')}</span></dd>` : ''}`;
+        const sum = (xs) => xs.reduce((a, v) => a + (v || 0), 0);
+        document.getElementById('e-devices').innerHTML = `<table><tbody>${r.devices.filter(d => d.kind !== 'grid').map(d => {
+            const a = sum(d.in), b = sum(d.out);
+            return `<tr><td>${WL.kindIcon(d.kind)} ${WL.esc(d.name)}</td><td class="num">${WL.wh(a)}${b ? `<br><span class="muted small">↩ ${WL.wh(b)}</span>` : ''}</td><td class="num muted small">${t.load && d.kind !== 'production' ? WL.pct(a / t.load) : ''}</td></tr>`;
+        }).join('')}<tr><td>${WL.t('Not measured')}</td><td class="num">${WL.wh(t.other)}</td><td class="num muted small">${t.load ? WL.pct(Math.max(t.other || 0, 0) / t.load) : ''}</td></tr></tbody></table>`;
+        const phases = Object.entries(r.grid_phases || {});
+        document.getElementById('e-phases-card').style.display = phases.length ? '' : 'none';
+        document.getElementById('e-phases').innerHTML = `<table><thead><tr><th></th><th class="num">${WL.t('Imported')}</th><th class="num">${WL.t('Exported')}</th></tr></thead><tbody>${phases.map(([ph, v]) => `<tr><td>${ph}</td><td class="num">${WL.wh(sum(v.import))}</td><td class="num">${WL.wh(sum(v.export))}</td></tr>`).join('')}</tbody></table>`;
+    }
+    seg('e-span', (v) => { e.span = v; loadEnergy(); });
+    document.getElementById('e-prev').addEventListener('click', () => shift(-1));
+    document.getElementById('e-next').addEventListener('click', () => shift(1));
+
+    async function start() {
+        try {
+            await WL.loadCatalogue();
+            house = await WL.api('GET', `/api/houses/${HOUSE}`);
+        } catch (err) { WL.toast(err.message, true); return; }
+        document.getElementById('title').innerHTML = `${WL.houseDot(HOUSE)}${WL.esc(house.name)}`;
+        document.title = `${house.name} · Watt-lanes`;
+        if (house.phases.length < 2) document.querySelector('#p-mode [data-v="phases"]').textContent = WL.t('Phase');
+        await loadLive();
+        loadPower(); loadEnergy();
+        setInterval(() => { if (!document.hidden) loadLive(); }, Math.max(POLL, 5000));
+        setInterval(() => { if (!document.hidden && p.day === WL.today()) loadPower(); }, 60000);
+    }
+    document.addEventListener('wl:themechange', () => { loadPower(); loadEnergy(); });
+    start();
+})();
+</script>
+{% endblock %}
