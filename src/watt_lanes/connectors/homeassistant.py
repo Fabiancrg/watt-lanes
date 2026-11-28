@@ -1,8 +1,11 @@
 """Home Assistant: the states of its sensors (REST API), its statistics and its Energy dashboard (WebSocket API),
 with a long-lived access token (HA profile → Security).
 
-- read(): the current state of each sensor; a single GET /api/states is cheaper than one call per sensor when
-  many are read, so it is used above a few sensors.
+- watch(): a WebSocket subscription to the sensors' changes (subscribe_entities): Home Assistant pushes every
+  change as it happens; reconnected with a growing delay when the connection drops.
+- read(): the current state of each sensor. While the subscription is live: from memory, with the changes since the
+  previous read (Reading.history). Otherwise from the REST API: a single GET /api/states is cheaper than one call
+  per sensor when many are read, so it is used above a few sensors.
 - statistics(): the 5-minute (about 10 days kept) or hourly (kept forever) statistics of the sensors with a state
   class: mean/min/max of a measurement, change of a counter (resets are handled by HA).
 - energy_prefs(): the grid, solar and battery sources and the individual devices of the Energy dashboard.
@@ -11,6 +14,10 @@ with a long-lived access token (HA profile → Security).
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
+import logging
+import time
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
@@ -20,7 +27,10 @@ import aiohttp
 from ..i18n import msg as _msg
 from .base import ConnectorError, Entity, Reading, StatPoint
 
+logger = logging.getLogger(__name__)
 TIMEOUT = aiohttp.ClientTimeout(total=30)
+RECONNECT_SECONDS = (2, 5, 15, 30, 60)  # waits before reconnecting the subscription, then 60 s
+HISTORY_MAX = 5000  # changes kept per sensor between two reads
 BAD_STATES = {"unavailable", "unknown", "none", ""}
 FEW = 8  # up to this many sensors: one request each; more: all the states at once
 # The statistics' units asked for: those of the metrics (energy.METRICS)
@@ -75,6 +85,12 @@ class HomeAssistantConnector:
         self._url = url
         self._token = str(config["token"]).strip()
         self._session: aiohttp.ClientSession | None = None
+        # The subscription: the sensors watched, their states as pushed, and their changes since the last read
+        self._watched: frozenset[str] = frozenset()
+        self._task: asyncio.Task[None] | None = None
+        self._live: dict[str, dict[str, Any]] = {}
+        self._history: dict[str, list[tuple[float, float | None, str | None]]] = {}
+        self._live_ready = False
 
     # ── HTTP ──────────────────────────────────────────────────────────────
     def _http(self) -> aiohttp.ClientSession:
@@ -98,16 +114,21 @@ class HomeAssistantConnector:
         except TimeoutError as exc:
             raise ConnectorError(_msg("Home Assistant at {url} did not answer in time", url=self._url)) from exc
 
+    def _ws_url(self) -> str:
+        return ("wss://" if self._url.startswith("https://") else "ws://") + self._url.split("://", 1)[1] + "/api/websocket"
+
+    async def _auth(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        await ws.receive_json()  # auth_required
+        await ws.send_json({"type": "auth", "access_token": self._token})
+        auth = await ws.receive_json()
+        if auth.get("type") != "auth_ok":
+            raise ConnectorError(_msg("Home Assistant refused the access token"))
+
     async def _ws(self, command: dict[str, Any]) -> Any:
         """One command on the WebSocket API; its result."""
-        ws_url = ("wss://" if self._url.startswith("https://") else "ws://") + self._url.split("://", 1)[1] + "/api/websocket"
         try:
-            async with self._http().ws_connect(ws_url, max_msg_size=64 * 1024 * 1024, heartbeat=30) as ws:
-                await ws.receive_json()  # auth_required
-                await ws.send_json({"type": "auth", "access_token": self._token})
-                auth = await ws.receive_json()
-                if auth.get("type") != "auth_ok":
-                    raise ConnectorError(_msg("Home Assistant refused the access token"))
+            async with self._http().ws_connect(self._ws_url(), max_msg_size=64 * 1024 * 1024, heartbeat=30) as ws:
+                await self._auth(ws)
                 await ws.send_json({"id": 1, **command})
                 while True:
                     answer = await ws.receive_json()
@@ -119,6 +140,99 @@ class HomeAssistantConnector:
             raise ConnectorError(_msg("Home Assistant refused {command}: {error}", command=command["type"], error=(answer.get("error") or {}).get("message", "?")))
         return answer.get("result")
 
+    # ── Push: the subscription ────────────────────────────────────────────
+    def watch(self, entity_ids: list[str]) -> None:
+        """Keep a subscription to these sensors' changes (started again when the list changes)."""
+        wanted = frozenset(entity_ids)
+        if wanted == self._watched and self._task is not None and not self._task.done():
+            return
+        self._stop_watching()
+        self._watched = wanted
+        if wanted:
+            self._task = asyncio.create_task(self._subscription(sorted(wanted)), name=f"Home Assistant subscription {self._url}")
+
+    def _stop_watching(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            self._task = None
+        self._watched = frozenset()
+        self._dropped()
+
+    def _dropped(self) -> None:
+        """The subscription is down: read() goes back to the REST API until it is up again."""
+        self._live_ready = False
+        self._live.clear()
+        self._history.clear()
+
+    async def _subscription(self, entity_ids: list[str]) -> None:
+        failures, last_problem = 0, None
+        while True:
+            try:
+                await self._listen(entity_ids)
+                problem = "the connection was closed"
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # whatever the cause, try again later (read() polls meanwhile)
+                problem = str(exc) or type(exc).__name__
+            if self._live_ready:
+                failures = 0  # it worked for a while: start the delays again
+            self._dropped()
+            if problem != last_problem:
+                logger.warning("Home Assistant subscription at %s: %s; polling until it is back", self._url, problem)
+                last_problem = problem
+            await asyncio.sleep(RECONNECT_SECONDS[min(failures, len(RECONNECT_SECONDS) - 1)])
+            failures += 1
+
+    async def _listen(self, entity_ids: list[str]) -> None:
+        """Subscribe and apply the pushed changes until the connection ends."""
+        async with self._http().ws_connect(self._ws_url(), max_msg_size=64 * 1024 * 1024, heartbeat=30) as ws:
+            await self._auth(ws)
+            await ws.send_json({"id": 1, "type": "subscribe_entities", "entity_ids": entity_ids})
+            async for message in ws:
+                if message.type != aiohttp.WSMsgType.TEXT:
+                    break
+                data = json.loads(message.data)
+                for m in data if isinstance(data, list) else [data]:
+                    if m.get("id") != 1:
+                        continue
+                    if m.get("type") == "result" and not m.get("success"):
+                        raise ConnectorError(_msg("Home Assistant refused {command}: {error}", command="subscribe_entities", error=(m.get("error") or {}).get("message", "?")))
+                    if m.get("type") == "event":
+                        self._apply(m.get("event") or {}, time.time())
+
+    def _apply(self, event: dict[str, Any], now: float) -> None:
+        """A pushed event (compressed states): a = whole states, c = changes (+ set, - removed attributes), r = removed."""
+        for entity_id, state in (event.get("a") or {}).items():
+            self._live[entity_id] = {"s": state.get("s"), "a": dict(state.get("a") or {}), "lc": state.get("lc"), "lu": state.get("lu")}
+            self._record(entity_id, now)
+        for entity_id, diff in (event.get("c") or {}).items():
+            state = self._live.setdefault(entity_id, {"s": None, "a": {}, "lc": None, "lu": None})
+            plus = diff.get("+") or {}
+            for key in ("s", "lc", "lu"):
+                if key in plus:
+                    state[key] = plus[key]
+            state["a"].update(plus.get("a") or {})
+            for key in (diff.get("-") or {}).get("a") or []:
+                state["a"].pop(key, None)
+            self._record(entity_id, now)
+        for entity_id in event.get("r") or []:
+            self._live.pop(entity_id, None)
+            self._record(entity_id, now)
+        if "a" in event:
+            self._live_ready = True  # the first event holds every watched state
+
+    def _live_reading(self, entity_id: str) -> Reading:
+        state = self._live.get(entity_id)
+        if state is None:
+            return _reading(entity_id, None)
+        return Reading(entity_id, _float(state["s"]), state["a"].get("unit_of_measurement"), _when(state["lc"] or state["lu"]))
+
+    def _record(self, entity_id: str, now: float) -> None:
+        r = self._live_reading(entity_id)
+        changes = self._history.setdefault(entity_id, [])
+        changes.append((now, r.value, r.unit))
+        del changes[:-HISTORY_MAX]
+
     # ── Connector interface ───────────────────────────────────────────────
     async def describe(self) -> dict[str, Any]:
         config = await self._get("config")
@@ -127,6 +241,12 @@ class HomeAssistantConnector:
 
     async def read(self, entity_ids: list[str]) -> dict[str, Reading]:
         wanted = list(dict.fromkeys(entity_ids))
+        if self._live_ready and self._watched.issuperset(wanted):
+            out = {}
+            for e in wanted:
+                out[e] = self._live_reading(e)
+                out[e].history = self._history.pop(e, [])
+            return out
         if len(wanted) <= FEW:
             states = await asyncio.gather(*(self._get(f"states/{quote(e)}", missing_ok=True) for e in wanted))
             return {e: _reading(e, s) for e, s in zip(wanted, states, strict=True)}
@@ -168,6 +288,11 @@ class HomeAssistantConnector:
         return prefs if isinstance(prefs, dict) else None
 
     async def close(self) -> None:
+        task = self._task
+        self._stop_watching()
+        if task is not None:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
         if self._session is not None:
             await self._session.close()
             self._session = None

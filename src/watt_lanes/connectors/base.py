@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -20,6 +20,8 @@ class Reading:
     unit: str | None = None
     at: datetime | None = None  # when the source last saw it change (UTC)
     error: str | None = None
+    # Pushed sources: each change since the previous read, oldest first: (Unix time received, value, unit)
+    history: list[tuple[float, float | None, str | None]] = field(default_factory=list)
 
 
 @dataclass
@@ -51,6 +53,9 @@ class Connector(Protocol):
         """Connect and return the source's identity: {"name": ..., "version": ...}."""
 
     async def read(self, entity_ids: list[str]) -> dict[str, Reading]: ...
+
+    # Optional, for sources that push their changes: def watch(self, entity_ids: list[str]) -> None
+    # keeps a subscription to these entities; read() then also returns the changes since the previous read.
 
     async def entities(self) -> list[Entity]: ...
 

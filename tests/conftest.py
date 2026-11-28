@@ -147,6 +147,7 @@ class FakeHA:
     stats: dict = {}
     prefs: dict | None = None
     fail: str | None = None
+    pushed: dict = {}  # entity → [(time, value, unit)]: the changes a subscription would have pushed
 
     def __init__(self, config):
         from watt_lanes.connectors import ConnectorError
@@ -173,7 +174,7 @@ class FakeHA:
         for e in entity_ids:
             if e in FakeHA.states:
                 value, unit = FakeHA.states[e]
-                out[e] = Reading(e, value, unit)
+                out[e] = Reading(e, value, unit, history=FakeHA.pushed.pop(e, []))
             else:
                 out[e] = Reading(e, None, error=f"no entity {e}")
         return out
@@ -201,13 +202,13 @@ def fake_ha(monkeypatch):
     from watt_lanes.collector import COLLECTOR
     from watt_lanes.connectors import registry
 
-    FakeHA.states, FakeHA.stats, FakeHA.prefs, FakeHA.fail = {}, {}, None, None
+    FakeHA.states, FakeHA.stats, FakeHA.prefs, FakeHA.fail, FakeHA.pushed = {}, {}, None, None, {}
     monkeypatch.setitem(registry.CONNECTORS, "homeassistant", FakeHA)
     COLLECTOR._connectors.clear()
-    COLLECTOR._minutes.clear()
+    COLLECTOR._tracks.clear()
     yield FakeHA
     COLLECTOR._connectors.clear()
-    COLLECTOR._minutes.clear()
+    COLLECTOR._tracks.clear()
 
 
 @pytest.fixture()
