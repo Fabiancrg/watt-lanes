@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ t("Market prices") }} · Watt-lanes{% endblock %}
-{% block head %}<script src="/static/js/vendor/chart.umd.min.js?v={{ asset_version }}"></script>{% endblock %}
+{% block head %}<script src="/static/js/vendor/echarts.min.js?v={{ asset_version }}"></script>{% endblock %}
 {% block content %}
 <div class="content">
     <div class="page-head">
@@ -13,7 +13,7 @@
         <span class="grow"></span>
         <span class="muted small" id="stats"></span>
     </div>
-    <div class="chart-box"><canvas id="price-chart"></canvas></div>
+    <div class="chart-box" id="price-chart"></div>
 
     {% if 'prices:manage' in can %}
     <div class="section">
@@ -31,7 +31,7 @@
 {% block scripts %}
 <script>
 (() => {
-    let chart = null, days = 2, zones = [];
+    let days = 2, zones = [];
     const zoneSel = document.getElementById('zone');
     const iso = (d) => d.toISOString().slice(0, 10);
 
@@ -41,17 +41,31 @@
         let r;
         try { r = await WL.api('GET', `/api/prices?zone=${encodeURIComponent(zoneSel.value)}&start=${iso(start)}&end=${iso(end)}`); } catch (err) { WL.toast(err.message, true); return; }
         const pts = r.points;
-        chart?.destroy();
-        const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-        const color = WL.flowColor('price');
+        // One column per price period: the current one in red, negative prices in green
         const now = Date.now();
-        chart = new Chart(document.getElementById('price-chart'), {
-            type: 'bar',
-            data: { labels: pts.map(p => new Date(p.ts).toLocaleString(WL.locale, { weekday: 'short', hour: '2-digit', minute: '2-digit' })),
-                    datasets: [{ label: `${r.zone} (EUR/MWh)`, data: pts.map(p => p.price), backgroundColor: pts.map(p => { const t = new Date(p.ts).getTime(); return t <= now && now < t + p.seconds * 1000 ? WL.flowColor('import') : p.price < 0 ? WL.flowColor('export') : color + 'aa'; }), borderWidth: 0, barPercentage: 1, categoryPercentage: 1 }] },
-            options: { responsive: true, maintainAspectRatio: false, animation: false,
-                scales: { x: { ticks: { color: css('--text-secondary'), maxTicksLimit: 14, maxRotation: 0 }, grid: { color: css('--border-color') } }, y: { ticks: { color: css('--text-secondary') }, grid: { color: css('--border-color') } } },
-                plugins: { legend: { labels: { color: css('--text-secondary') } }, tooltip: { callbacks: { label: (c) => `${WL.num(c.parsed.y, 2)} EUR/MWh · ${WL.money(c.parsed.y / 1000, 4)}/kWh` } } } },
+        const color = (pt) => { const t = new Date(pt.ts).getTime(); return t <= now && now < t + pt.seconds * 1000 ? WL.flowColor('import') : pt.price < 0 ? WL.flowColor('export') : WL.flowColor('price'); };
+        const when = (t) => new Date(t).toLocaleString(WL.locale, { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const byTime = new Map(pts.map(pt => [new Date(pt.ts).getTime(), pt]));
+        WL.chart('price-chart', {
+            legend: false,
+            xAxis: { type: 'time', splitLine: { show: false },
+                     axisLabel: { formatter: (t) => new Date(t).getHours() === 0 && new Date(t).getMinutes() === 0 ? new Date(t).toLocaleDateString(WL.locale, { weekday: 'short', day: 'numeric' }) : new Date(t).toLocaleTimeString(WL.locale, { hour: '2-digit', minute: '2-digit' }) } },
+            yAxis: { type: 'value', name: 'EUR/MWh', nameTextStyle: { color: getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim(), align: 'left' } },
+            grid: { top: 28, bottom: days > 2 ? 36 : 8 },
+            dataZoom: days > 2 ? [{ type: 'inside', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false }, { type: 'slider' }] : [],
+            series: [{
+                type: 'bar', name: `${r.zone} (EUR/MWh)`, barWidth: '80%',
+                data: pts.map(pt => ({ value: [new Date(pt.ts).getTime(), pt.price], itemStyle: { color: color(pt), borderRadius: pts.length <= 96 ? (pt.price < 0 ? [0, 0, 3, 3] : [3, 3, 0, 0]) : 0 } })),
+                markLine: { silent: true, symbol: 'none', lineStyle: { color: getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim(), type: 'solid', width: 1 },
+                            label: { formatter: WL.t('now'), position: 'end', color: getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim() }, data: [{ xAxis: now }] },
+            }],
+            tooltip: {
+                axisPointer: { type: 'shadow' },
+                formatter: (items) => {
+                    const it = items[0], pt = it && byTime.get(it.value[0]);
+                    return pt ? WL.tooltip(when(pt.ts), [{ color: it.color, bar: true, name: 'EUR/MWh', value: WL.num(pt.price, 2) }, { color: 'transparent', name: WL.t('per kWh'), value: WL.money(pt.price / 1000, 4) }]) : '';
+                },
+            },
         });
         if (pts.length) {
             const xs = pts.map(p => p.price);

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ t("House") }} · Watt-lanes{% endblock %}
-{% block head %}<script src="/static/js/vendor/chart.umd.min.js?v={{ asset_version }}"></script>{% endblock %}
+{% block head %}<script src="/static/js/vendor/echarts.min.js?v={{ asset_version }}"></script>{% endblock %}
 {% block content %}
 <div class="content">
     <div class="page-head">
@@ -26,7 +26,7 @@
             <button class="btn btn-ghost btn-sm" id="p-next">▶</button>
             <button class="btn btn-ghost btn-sm" id="p-today">{{ t("Today") }}</button>
         </div>
-        <div class="chart-box"><canvas id="power-chart"></canvas></div>
+        <div class="chart-box tall" id="power-chart"></div>
         <p class="muted small" id="p-note"></p>
     </div>
 
@@ -40,7 +40,8 @@
             <button class="btn btn-ghost btn-sm" id="e-next">▶</button>
         </div>
         <div class="tiles tiles-6" id="e-tiles"></div>
-        <div class="chart-box"><canvas id="energy-chart"></canvas></div>
+        <div class="chart-box" id="energy-chart"></div>
+        <div id="cost-box" style="display:none"><h4 class="chart-title">{{ t("Net cost") }}</h4><div class="chart-box small" id="cost-chart"></div></div>
         <div class="cards" style="margin-top:16px">
             <div class="card"><h3>{{ t("Costs") }}</h3><dl class="kv" id="e-costs"></dl></div>
             <div class="card"><h3>{{ t("Per device") }}</h3><div id="e-devices"></div></div>
@@ -92,59 +93,73 @@
     }
 
     // ── Charts ──────────────────────────────────────────────────────────
-    const charts = {};
-    function draw(id, config) {
-        charts[id]?.destroy();
-        const grid = css('--border-color'), text = css('--text-secondary');
-        config.options = Object.assign({ responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false } }, config.options || {});
-        for (const axis of Object.values(config.options.scales || {})) { axis.grid = { color: grid, ...(axis.grid || {}) }; axis.ticks = { color: text, ...(axis.ticks || {}) }; }
-        config.options.plugins = Object.assign({ legend: { labels: { color: text, boxWidth: 12 } } }, config.options.plugins || {});
-        charts[id] = new Chart(document.getElementById(id), config);
-    }
     const localISO = (d) => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return localISO(d); };
 
-    // Power
+    // Power: lines on a time axis, zoomable (drag the bar below, or Ctrl + wheel)
     const p = { day: WL.today(), span: 1, mode: 'total' };
-    const line = (label, data, color, extra = {}) => ({ label, data, borderColor: color, backgroundColor: color + '33', pointRadius: 0, borderWidth: 1.5, tension: 0.2, spanGaps: false, ...extra });
+    let powerView = '';
+    const line = (name, data, color, extra = {}) => ({
+        type: 'line', name, data, color, showSymbol: false, symbolSize: 8, connectNulls: false,
+        lineStyle: { width: 2, cap: 'round', join: 'round' }, emphasis: { disabled: true }, ...extra,
+    });
     async function loadPower() {
         const start = addDays(p.day, 1 - p.span);
         const end = addDays(p.day, 1);
         document.getElementById('p-date').value = p.day;
         let r;
         try { r = await WL.api('GET', `/api/houses/${HOUSE}/power?start=${start}T00:00&end=${end}T00:00`); } catch (err) { WL.toast(err.message, true); return; }
-        const fmt = (iso) => { const d = new Date(iso); return p.span > 1 ? d.toLocaleString(WL.locale, { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : d.toLocaleTimeString(WL.locale, { hour: '2-digit', minute: '2-digit' }); };
-        const labels = r.ts.map(fmt);
+        const ms = r.ts.map(t => new Date(t).getTime());
+        const at = (xs) => xs.map((v, i) => [ms[i], v]);
         const s = r.series;
-        let datasets = [];
+        let series = [], limit = null;
         if (p.mode === 'total') {
-            datasets = [
-                line(WL.t('House load'), s.load, C('load'), { borderWidth: 2 }),
-                line(WL.t('Production'), s.production, C('production'), { fill: 'origin' }),
-                line(WL.t('Grid (import +, export −)'), s.grid, C('import')),
+            series = [
+                line(WL.t('Production'), at(s.production), C('production'), { areaStyle: { opacity: 0.1 } }),
+                line(WL.t('House load'), at(s.load), C('load')),
+                line(WL.t('Grid (import +, export −)'), at(s.grid), C('import')),
             ];
-            if (s.battery.some(v => v)) datasets.push(line(WL.t('Battery (charge +)'), s.battery, C('battery')));
-            if (s.chargers.some(v => v)) datasets.push(line(WL.t('EV charging'), s.chargers, C('chargers')));
+            if (s.battery.some(v => v)) series.push(line(WL.t('Battery (charge +)'), at(s.battery), C('battery')));
+            if (s.chargers.some(v => v)) series.push(line(WL.t('EV charging'), at(s.chargers), C('chargers')));
         } else if (p.mode === 'phases') {
-            datasets = r.phases.map(ph => line(`${WL.t('Grid')} ${ph}`, s[`grid_${ph.toLowerCase()}`], C(ph), { borderWidth: 1.8 }));
-            if (r.limit_w) {
-                datasets.push(line(WL.t('Breaker limit'), r.ts.map(() => r.limit_w), C('limit'), { borderDash: [6, 4], borderWidth: 1 }));
-                datasets.push(line('', r.ts.map(() => -r.limit_w), C('limit'), { borderDash: [6, 4], borderWidth: 1 }));
+            series = r.phases.map(ph => line(`${WL.t('Grid')} ${ph}`, at(s[`grid_${ph.toLowerCase()}`]), C(ph)));
+            if (r.limit_w && series.length) {
+                limit = r.limit_w * 1.05;
+                series[0].markLine = {
+                    silent: true, symbol: 'none', lineStyle: { color: C('limit'), type: [6, 4], width: 1 },
+                    label: { formatter: WL.t('Breaker limit'), position: 'insideEndTop', color: css('--text-secondary') },
+                    data: [{ yAxis: r.limit_w }, { yAxis: -r.limit_w }],
+                };
             }
         } else {
-            datasets = r.devices.filter(d => d.kind !== 'grid' && d.power.some(v => v != null)).map((d, i) => line(`${WL.kindIcon(d.kind)} ${d.name}`, d.power, WL.seriesColor(i)));
+            // a device keeps its colour whatever the others show (its rank among the house's devices)
+            const others = r.devices.filter(d => d.kind !== 'grid');
+            series = others.map((d, i) => ({ d, i })).filter(({ d }) => d.power.some(v => v != null))
+                .map(({ d, i }) => line(`${WL.kindIcon(d.kind)} ${d.name}`, at(d.power), WL.seriesColor(i)));
         }
-        draw('power-chart', {
-            type: 'line', data: { labels, datasets },
-            options: {
-                scales: { x: { ticks: { maxTicksLimit: 12, autoSkip: true, maxRotation: 0 } }, y: { ticks: { callback: (v) => WL.watt(v) } } },
-                plugins: { legend: { labels: { filter: (item) => !!item.text } }, tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${WL.watt(ctx.parsed.y)}` } } },
+        const when = (t) => new Date(t).toLocaleString(WL.locale, p.span > 1 ? { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' } : { hour: '2-digit', minute: '2-digit' });
+        const view = `${p.day}|${p.span}|${p.mode}`;
+        WL.chart('power-chart', {
+            series,
+            xAxis: { type: 'time', min: new Date(start + 'T00:00').getTime(), max: new Date(end + 'T00:00').getTime(), splitLine: { show: false },
+                     axisLabel: { alignMinLabel: 'left', alignMaxLabel: 'right', formatter: (t) => new Date(t).toLocaleString(WL.locale, p.span > 1 && new Date(t).getHours() === 0 ? { weekday: 'short', day: 'numeric' } : { hour: '2-digit', minute: '2-digit' }) } },
+            yAxis: { type: 'value', axisLabel: { formatter: WL.axisWatt }, ...(limit ? { min: (v) => Math.min(v.min, -limit), max: (v) => Math.max(v.max, limit) } : {}) },
+            legend: { itemHeight: 3 },
+            grid: { bottom: 36 },
+            dataZoom: [{ type: 'inside', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false, moveOnMouseMove: true }, { type: 'slider' }],
+            tooltip: {
+                formatter: (items) => {
+                    const rows = items.filter(it => it.value?.[1] != null).map(it => ({ color: it.color, name: it.seriesName, value: WL.watt(it.value[1]) }));
+                    return rows.length ? WL.tooltip(when(items[0].value[0]), rows) : '';
+                },
             },
-        });
+        }, { keepZoom: view === powerView });
+        powerView = view;
         const v = r.grid_values || {};
         const volts = r.phases.map(ph => v[`voltage_${ph.toLowerCase()}`]).filter(Boolean);
         document.getElementById('p-note').textContent = `${WL.t('One point every {step}', { step: { '1m': WL.t('minute'), '15m': WL.t('quarter of an hour'), '1h': WL.t('hour') }[r.step] })}` +
-            (volts.length ? ` · ${WL.t('Voltage')}: ${volts.map(series => { const xs = series.filter(x => x != null); return xs.length ? `${WL.num(Math.min(...xs), 0)}–${WL.num(Math.max(...xs), 0)} V` : '—'; }).join(' / ')}` : '');
+            (volts.length ? ` · ${WL.t('Voltage')}: ${volts.map(series => { const xs = series.filter(x => x != null); return xs.length ? `${WL.num(Math.min(...xs), 0)}–${WL.num(Math.max(...xs), 0)} V` : '—'; }).join(' / ')}` : '') +
+            ` · ${WL.t('Zoom: drag the bar below the chart, or Ctrl + mouse wheel')}`;
     }
     const seg = (id, apply) => document.getElementById(id).addEventListener('click', (e) => {
         const b = e.target.closest('button'); if (!b) return;
@@ -185,24 +200,57 @@
         const fmt = (iso) => { const d = new Date(iso); return per.step === '1h' ? d.toLocaleTimeString(WL.locale, { hour: '2-digit' }) : per.step === '1d' ? String(d.getDate()) : d.toLocaleDateString(WL.locale, { month: 'short' }); };
         const kwh = (xs) => xs.map(v => v == null ? null : v / 1000);
         const neg = (xs) => xs.map(v => v == null ? null : -v / 1000);
-        const bar = (label, data, color) => ({ type: 'bar', label, data, backgroundColor: color, stack: 'e', borderWidth: 0 });
-        const datasets = [
-            bar(WL.t('From the grid'), kwh(f.import), C('import')),
-            bar(WL.t('From production'), kwh(f.self_consumption), C('production')),
+        // Above zero what the house used (from where), below zero what left it
+        const parts = [
+            { name: WL.t('From the grid'), data: kwh(f.import), color: C('import') },
+            { name: WL.t('From production'), data: kwh(f.self_consumption), color: C('production') },
         ];
-        if (f.battery_out.some(v => v)) datasets.push(bar(WL.t('From the battery'), kwh(f.battery_out), C('battery')));
-        datasets.push(bar(WL.t('To the grid'), neg(f.export), C('export')));
-        if (f.battery_in.some(v => v)) datasets.push(bar(WL.t('To the battery'), neg(f.battery_in), C('battery') + '99'));
-        const costs = r.costs.import.map((c, i) => c == null || (!f.import[i] && !f.export[i]) ? null : c - (r.costs.export[i] || 0));  // no energy: no point
-        if (r.costs.import.some(c => c)) datasets.push({ type: 'line', label: WL.t('Cost'), data: costs, borderColor: C('price'), pointRadius: 2, borderWidth: 1.5, yAxisID: 'cost' });
-        draw('energy-chart', {
-            type: 'bar', data: { labels: r.ts.map(fmt), datasets },
-            options: {
-                scales: { x: { stacked: true }, y: { stacked: true, ticks: { callback: (v) => `${WL.num(v, Math.abs(v) < 10 ? 1 : 0)} kWh` } },
-                          cost: { position: 'right', grid: { drawOnChartArea: false }, ticks: { callback: (v) => WL.money(v) }, display: datasets.some(d => d.yAxisID === 'cost') } },
-                plugins: { tooltip: { callbacks: { label: (ctx) => ctx.dataset.yAxisID === 'cost' ? `${ctx.dataset.label}: ${WL.money(ctx.parsed.y)}` : `${ctx.dataset.label}: ${WL.num(Math.abs(ctx.parsed.y), 2)} kWh` } } },
+        if (f.battery_out.some(v => v)) parts.push({ name: WL.t('From the battery'), data: kwh(f.battery_out), color: C('battery') });
+        parts.push({ name: WL.t('To the grid'), data: neg(f.export), color: C('export') });
+        if (f.battery_in.some(v => v)) parts.push({ name: WL.t('To the battery'), data: neg(f.battery_in), color: C('battery'), faded: true });
+        // 4 px rounded ends on the outer segment of each column, square on the zero line; 2 px gaps between segments
+        const outer = r.ts.map((_t, i) => {
+            let up = -1, down = -1;
+            parts.forEach((pt, k) => { const v = pt.data[i]; if (v > 0) up = k; else if (v < 0) down = k; });
+            return { up, down };
+        });
+        const surface = css('--bg-surface');
+        const labels = r.ts.map(fmt);
+        const aligned = { left: 72, containLabel: false };
+        const energy = WL.chart('energy-chart', {
+            grid: { ...aligned, bottom: 28 },
+            xAxis: { type: 'category', data: labels, splitLine: { show: false } },
+            yAxis: { type: 'value', axisLabel: { formatter: (v) => `${WL.num(v, Math.abs(v) < 10 && v !== 0 ? 1 : 0)} kWh` } },
+            series: parts.map((pt, k) => ({
+                type: 'bar', name: pt.name, stack: 'energy', color: pt.color, barMaxWidth: 24,
+                itemStyle: { borderColor: surface, borderWidth: 1, opacity: pt.faded ? 0.55 : 1 },
+                emphasis: { disabled: true },
+                data: pt.data.map((v, i) => ({ value: v, itemStyle: { borderRadius: outer[i].up === k ? [4, 4, 0, 0] : outer[i].down === k ? [0, 0, 4, 4] : 0 } })),
+            })),
+            tooltip: {
+                axisPointer: { type: 'shadow' },
+                formatter: (items) => {
+                    const rows = items.filter(it => it.value).map(it => ({ color: it.color, bar: true, name: it.seriesName, value: `${WL.num(Math.abs(it.value), 2)} kWh` }));
+                    return rows.length ? WL.tooltip(items[0].name, rows) : '';
+                },
             },
         });
+        // The cost: its own chart under the energy, on the same columns (not a second scale on the energy chart)
+        const costs = r.costs.import.map((c, i) => c == null || (!f.import[i] && !f.export[i]) ? null : c - (r.costs.export[i] || 0));  // no energy: no point
+        const hasCost = costs.some(c => c);
+        document.getElementById('cost-box').style.display = hasCost ? '' : 'none';
+        if (hasCost) {
+            const cost = WL.chart('cost-chart', {
+                legend: false, grid: { ...aligned, top: 8, bottom: 28 },
+                xAxis: { type: 'category', data: labels, splitLine: { show: false } },
+                yAxis: { type: 'value', axisLabel: { formatter: (v) => WL.money(v, Math.max(...costs.map(c => Math.abs(c || 0))) < 10 ? 2 : 0) }, splitNumber: 3 },
+                series: [{ type: 'bar', name: WL.t('Net cost'), color: C('price'), barMaxWidth: 24,
+                           data: costs.map(c => ({ value: c, itemStyle: { borderRadius: c < 0 ? [0, 0, 4, 4] : [4, 4, 0, 0] } })) }],
+                tooltip: { axisPointer: { type: 'shadow' }, formatter: (items) => items[0]?.value == null ? '' : WL.tooltip(items[0].name, [{ color: items[0].color, bar: true, name: WL.t('Net cost'), value: WL.money(items[0].value) }]) },
+            });
+            energy.group = cost.group = 'energy';  // hovering one shows the same column on the other
+            echarts.connect('energy');
+        }
         const peak = Object.values(r.months).reduce((a, m) => (!a || m.peak_kw > a.peak_kw ? m : a), null);
         document.getElementById('e-tiles').innerHTML = [
             tile(WL.t('Imported'), WL.wh(t.import), 'in', C('import')),

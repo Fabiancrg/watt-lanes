@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -52,6 +53,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
 
 
 app = FastAPI(title="Watt-lanes", version=__version__, lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)  # the chart library: 1.1 MB, about 360 KB compressed
 
 
 @app.exception_handler(StarletteHTTPException)

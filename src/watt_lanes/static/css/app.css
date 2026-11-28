@@ -247,7 +247,9 @@ legend { padding: 0 6px; font-weight: 600; color: var(--text-secondary); }
 .phase h4 { font-size: var(--font-base); display: flex; justify-content: space-between; }
 .phase .kv { margin-top: 6px; }
 .chart-box { position: relative; height: 320px; }
-.chart-box.small { height: 220px; }
+.chart-box.tall { height: 380px; }
+.chart-box.small { height: 160px; }
+.chart-title { font-size: var(--font-sm); font-weight: 600; color: var(--text-secondary); margin: 16px 0 4px; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
 .toolbar .seg { display: inline-flex; border: 1px solid var(--border-color); border-radius: 8px; overflow: hidden; }
 .toolbar .seg button { border: 0; background: transparent; padding: 6px 12px; cursor: pointer; color: var(--text-secondary); font: inherit; }
