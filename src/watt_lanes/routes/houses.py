@@ -264,5 +264,7 @@ def catalogue(_: Principal = Depends(current_user)) -> dict:
         ],
         "metrics": [{"code": k, "label": v[0], "unit": v[1], "type": v[2]} for k, v in energy.METRICS.items()],
         "conventions": energy.CONVENTIONS,
+        "invert_hints": energy.INVERT_HINTS,
+        "power_meanings": energy.POWER_MEANINGS,
         "tariff_kinds": [{"code": k, "label": v} for k, v in TARIFF_KINDS.items()],
     }
