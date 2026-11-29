@@ -68,9 +68,11 @@
         <form id="sensor-form" autocomplete="off">
             <div class="form-grid">
                 <div class="field span-2"><label>{{ t("Data source") }} *</label><select name="source_id" required></select></div>
-                <div class="field span-2"><label>{{ t("Measurement") }} *</label><select name="metric" required></select><div class="hint" id="sf-convention"></div></div>
+                <div class="field span-2"><label>{{ t("Measurement") }} *</label><select name="metric" required></select></div>
+                <div class="note note-info span-all" id="sf-convention" style="margin-bottom:0"></div>
                 <div class="field span-all"><label>{{ t("Entity") }} *</label><input type="text" name="entity_id" required list="dl-entities" placeholder="sensor.grid_power"><div class="hint" id="sf-entities"></div></div>
-                <div class="field span-all"><label class="check"><input type="checkbox" name="invert"> {{ t("Inverted: subtract it (or turn its sign) to follow the convention above") }}</label></div>
+                <div class="field span-all"><label class="check"><input type="checkbox" name="invert"> {{ t("Inverted: reverse its sign (or subtract it)") }}</label><div class="hint" id="sf-invert-hint"></div></div>
+                <div class="span-all" id="sf-preview"></div>
             </div>
             <div class="modal-actions">
                 <button type="button" class="btn btn-danger left" id="sf-delete">🗑 {{ t("Delete") }}</button>
@@ -165,6 +167,20 @@
         const v = unit === 'W' ? WL.watt(s.last_value) : `${WL.num(s.last_value, unit === 'kWh' ? 2 : 1)} ${unit}`;
         return `${v} <span class="muted">· ${WL.ago(s.last_at)}</span>`;
     };
+    /* A power as recorded (the sensor's sign reversed when it is inverted) and what it means for this kind of device */
+    const powerMeaning = (kind, w) => {
+        const [pos, neg] = WL.catalogue.power_meanings[kind] || [];
+        if (Math.abs(w) < 1) return { text: '', warn: false };
+        if (w > 0) return { text: WL.t(pos || ''), warn: false };
+        return neg ? { text: WL.t(neg), warn: false } : { text: WL.t('negative: should it be inverted?'), warn: w < -50 };
+    };
+    const fmtRecorded = (kind, s) => {
+        if (s.last_value == null || !s.metric.startsWith('power')) return fmtValue(s);
+        const w = s.invert ? -s.last_value : s.last_value;
+        const m = powerMeaning(kind, w);
+        const meaning = m.text ? ` <span class="${m.warn ? 'badge badge-warn' : 'muted'}">${WL.esc(m.text)}</span>` : '';
+        return `${WL.watt(w, true)}${meaning} <span class="muted">· ${WL.ago(s.last_at)}</span>`;
+    };
     function renderDevices() {
         const box = document.getElementById('devices');
         const canSensors = WL.canHouse('sensors:edit', HOUSE), canEdit = WL.canHouse('house:edit', HOUSE);
@@ -173,9 +189,9 @@
                 ${canEdit ? `<button class="btn btn-ghost btn-sm" data-device="${d.id}">✏</button>` : ''}</h3>
             <div class="sub">${WL.esc(WL.kindLabel(d.kind))}${d.subtype ? ' · ' + WL.esc(WL.t((WL.catalogue.kind[d.kind].subtypes.find(s => s.code === d.subtype) || {}).label || d.subtype)) : ''} · ${d.phase === '3P' ? WL.t('three-phase') : d.phase}${d.nominal_power_w ? ' · ' + WL.watt(d.nominal_power_w) : ''}${d.capacity_kwh ? ' · ' + WL.num(d.capacity_kwh, 1) + ' kWh' : ''}</div>
             ${d.sensors.map(s => `<div class="sensor-row">
-                <span title="${WL.esc(WL.t(WL.catalogue.conventions[d.kind]?.[s.metric.startsWith('power') ? 'power' : s.metric] || ''))}">${WL.esc(WL.metricLabel(s.metric))}${s.invert ? ' (−)' : ''}</span>
+                <span title="${WL.esc(WL.t(WL.catalogue.conventions[d.kind]?.[s.metric.startsWith('power') ? 'power' : s.metric] || ''))}">${WL.esc(WL.metricLabel(s.metric))}${s.invert ? ` <span class="muted" title="${WL.esc(WL.t('Inverted: reverse its sign (or subtract it)'))}">(−)</span>` : ''}</span>
                 <code class="grow" title="${WL.esc(s.entity_id)} · ${WL.esc(s.source_name || '')}">${WL.esc(s.entity_id)}</code>
-                <span>${s.last_error ? `<span class="badge badge-err" title="${WL.esc(s.last_error)}">⚠</span>` : fmtValue(s)}</span>
+                <span>${s.last_error ? `<span class="badge badge-err" title="${WL.esc(s.last_error)}">⚠</span>` : fmtRecorded(d.kind, s)}</span>
                 ${canSensors ? `<button class="icon-btn" data-sensor="${s.id}" data-of="${d.id}" title="${WL.esc(WL.t('Edit'))}">✏</button>` : ''}
             </div>`).join('') || `<p class="muted small">${WL.t('Not measured yet')}</p>`}
             ${canSensors && sources.length ? `<button class="btn btn-ghost btn-sm" style="margin-top:8px" data-add-sensor="${d.id}">＋ ${WL.t('Add a sensor')}</button>` : ''}
@@ -241,11 +257,29 @@
         const list = (entityCache[sourceId] || []).filter(e => fits.includes((e.unit || '').trim()));
         document.getElementById('dl-entities').innerHTML = list.map(e => `<option value="${WL.esc(e.entity_id)}">${WL.esc(e.name)} — ${WL.esc(e.state)} ${WL.esc(e.unit || '')}</option>`).join('');
         hint.textContent = WL.t('{n} entities in {unit}', { n: list.length, unit: fits.join(', ') });
+        fillPreview();
     }
     function fillConvention() {
-        const m = sForm.metric.value;
-        const key = m.startsWith('power') ? 'power' : m;
-        document.getElementById('sf-convention').textContent = WL.t(WL.catalogue.conventions[sensorDevice.kind]?.[key] || '');
+        const m = sForm.metric.value, kind = sensorDevice.kind, power = m.startsWith('power');
+        const rule = WL.t(WL.catalogue.conventions[kind]?.[power ? 'power' : m] || '');
+        const box = document.getElementById('sf-convention');
+        box.textContent = rule ? WL.t('{kind}, {metric}: {rule}', { kind: WL.kindLabel(kind), metric: WL.metricLabel(m), rule }) : '';
+        box.style.display = rule ? '' : 'none';
+        document.getElementById('sf-invert-hint').textContent = power ? WL.t(WL.catalogue.invert_hints[kind] || '') : WL.t('A counter that is inverted is subtracted from the others of the same measurement.');
+        fillPreview();
+    }
+    /* What the entity reports now, and how it will be recorded with the "Inverted" box as it is */
+    const POWER_FACTOR = { W: 1, kW: 1000, MW: 1e6 };
+    function fillPreview() {
+        const box = document.getElementById('sf-preview');
+        box.innerHTML = '';
+        if (!sForm.metric.value.startsWith('power')) return;
+        const e = (entityCache[Number(sForm.source_id.value)] || []).find(x => x.entity_id === sForm.entity_id.value.trim());
+        const raw = e ? Number(e.state) * (POWER_FACTOR[(e.unit || '').trim()] ?? NaN) : NaN;
+        if (!Number.isFinite(raw)) return;
+        const w = sForm.invert.checked ? -raw : raw;
+        const m = powerMeaning(sensorDevice.kind, w);
+        box.innerHTML = `<div class="note${m.warn ? '' : ' note-info'}" style="margin-bottom:0">${WL.esc(WL.t('Now: the sensor reports {raw}, recorded as {value}', { raw: WL.watt(raw, true), value: WL.watt(w, true) }))}${m.text ? ` — <b>${WL.esc(m.text)}</b>` : ''}</div>`;
     }
     function openSensor(device, sensor) {
         sensorDevice = device; editingSensor = sensor;
@@ -260,6 +294,8 @@
     }
     sForm.metric.addEventListener('change', () => { fillConvention(); fillEntities(); });
     sForm.source_id.addEventListener('change', fillEntities);
+    sForm.entity_id.addEventListener('input', fillPreview);
+    sForm.invert.addEventListener('change', fillPreview);
     sForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const body = WL.formData(sForm);

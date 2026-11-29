@@ -79,12 +79,33 @@ KIND_METRICS: dict[str, tuple[str, ...]] = {
 }
 # The meaning of power > 0 and of the counters, per kind (shown in the sensor form)
 CONVENTIONS: dict[str, dict[str, str]] = {
-    "grid": {"power": "> 0: imported from the grid, < 0: exported", "energy_in": "Imported (all tariff counters add up)", "energy_out": "Exported"},
-    "production": {"power": "> 0: produced", "energy_in": "Produced"},
-    "battery": {"power": "> 0: charging, < 0: discharging", "energy_in": "Charged", "energy_out": "Discharged"},
-    "ev_charger": {"power": "> 0: charging the car, < 0: giving back to the house", "energy_in": "Charged", "energy_out": "Given back"},
-    "ev": {"power": "> 0: charging"},
-    "consumer": {"power": "> 0: consumed", "energy_in": "Consumed"},
+    "grid": {"power": "positive when you import from the grid, negative when you export to it", "energy_in": "Imported (all tariff counters add up)", "energy_out": "Exported"},
+    "production": {"power": "always positive while it produces", "energy_in": "Produced"},
+    "battery": {"power": "positive while it charges, negative while it discharges", "energy_in": "Charged", "energy_out": "Discharged"},
+    "ev_charger": {"power": "positive while it charges the car, negative while it gives back to the house", "energy_in": "Charged", "energy_out": "Given back"},
+    "ev": {"power": "positive while it charges"},
+    "consumer": {"power": "positive while it consumes", "energy_in": "Consumed"},
+}
+# When a power sensor must be inverted, per kind (shown next to the "Inverted" box)
+INVERT_HINTS: dict[str, str] = {
+    "grid": (
+        "Tick it if your meter shows a negative power while you import (e.g. at night), "
+        "or for a sensor that only measures the export: it is then subtracted from the import sensor."
+    ),
+    "production": "The production is always positive here. Tick it if your inverter reports it as a negative number.",
+    "battery": "Tick it if your battery shows a negative power while it charges.",
+    "ev_charger": "Tick it if your charger shows a negative power while it charges the car.",
+    "ev": "Tick it if the car shows a negative power while it charges.",
+    "consumer": "Tick it if the device reports its consumption as a negative number.",
+}
+# What a recorded power means, per kind: (> 0, < 0). None: a negative power is unexpected (likely to be inverted)
+POWER_MEANINGS: dict[str, tuple[str, str | None]] = {
+    "grid": ("importing from the grid", "exporting to the grid"),
+    "production": ("producing", None),
+    "battery": ("charging", "discharging"),
+    "ev_charger": ("charging the car", "giving back to the house"),
+    "ev": ("charging", None),
+    "consumer": ("consuming", None),
 }
 
 # Units accepted from a source, and the factor to the metric's unit

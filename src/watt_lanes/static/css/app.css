@@ -223,6 +223,7 @@ legend { padding: 0 6px; font-weight: 600; color: var(--text-secondary); }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 12px; border-radius: 16px; background: var(--accent-bg); color: var(--text-primary); margin: 0 6px 6px 0; }
 .chip button { background: none; border: none; cursor: pointer; color: var(--text-muted); font-size: var(--font-md); line-height: 1; padding: 0 4px; }
 .note { padding: 10px 14px; border-radius: 8px; background: var(--badge-warn-bg); color: var(--badge-warn-text); margin-bottom: 14px; }
+.note-info { background: var(--badge-info-bg); color: var(--badge-info-text); }
 
 @media print {
     body { background: #fff !important; padding: 0; color: #000; }

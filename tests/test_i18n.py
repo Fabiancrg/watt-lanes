@@ -35,7 +35,8 @@ def used_texts() -> dict[str, str]:
             found.setdefault(label, "connectors")
     # The vocabulary of the forms (GET /api/catalogue), shown through WL.t
     labels = [v[0] for v in energy.GRID_TYPES.values()] + [v[0] for v in energy.KINDS.values()] + list(energy.SUBTYPES.values())
-    labels += [v[0] for v in energy.METRICS.values()] + [t for c in energy.CONVENTIONS.values() for t in c.values()] + list(tariffs.KINDS.values())
+    labels += [v[0] for v in energy.METRICS.values()] + [t for c in energy.CONVENTIONS.values() for t in c.values()]
+    labels += list(energy.INVERT_HINTS.values()) + [t for pair in energy.POWER_MEANINGS.values() for t in pair if t] + list(tariffs.KINDS.values())
     for label in labels:
         found.setdefault(label, "energy.py")
     for _label, group in ALL_PERMISSIONS.values():  # the titles of the lists of permissions: WL.t(group)
